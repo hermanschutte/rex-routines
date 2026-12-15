@@ -61,6 +61,8 @@ Routine…** changes the schedule later. The routines are in
 | `tz` | the `tz` option | The time zone of the schedule, such as `America/New_York`. Without it, the server's own. |
 | `agent` | the `agent` option | The command that runs in each tab. See [Agents](#agents). |
 | `paused` | `false` | `true` stops the schedule. You can still start the routine yourself. |
+| `icon` | none | An emoji or a short text before the name in the [routines view](#the-routines-view). |
+| `color` | by place | The color of the routine in the routines view: `yellow`, `magenta`, `cyan`, `green`, `red` or `blue`. These are the colors of your terminal theme. |
 
 A routine starts the agent in a new tab each time. It does not close earlier tabs or wait for the agent to finish.
 Every user of the machine can see the prompt with `ps` while the agent runs, so keep secrets out of it.
@@ -111,6 +113,36 @@ require("rex-routines").setup{ agent = "codex {prompt}" }
 
 Rex runs the command in the login environment of your shell, so it finds the programs of your own tabs.
 
+## The routines view
+
+**Show Routines** opens the tab Routines in the session `routines`, or goes to it when it is open. The view shows
+each routine with its schedule in words, its next start and its last start. When the newest tab of a routine has an
+agent that reports its status to Rex, the view also shows that status. Claude Code reports its status. The view
+draws again every 5 seconds.
+
+```
+  Routines                                                    Tue 15 Dec 10:00
+  4 routines · 2 running · next 🔎 review in 30m
+  ────────────────────────────────────────────────────────────────────────────
+
+  ▍ 🧹 triage                                                       ◐ working
+  ▍    daily 07:00 · next in 21h 0m (tomorrow 07:00)
+  ▍    last today 09:00 by hand
+
+  ▍ 🔎 review                                        ● needs you · permission
+  ▍    */30 9-17 * * 1-5 · next in 30m (today 10:30) · last Sun 13 Dec 10:00
+```
+
+The status is one of `● needs you` (with `permission`, `question` or `auth`), `✕ error`, `◐ working`, `✓ done` and
+`○ idle`. A routine with tabs in more than one project shows the status that needs you most. Give a routine an `icon`
+and a `color` in the routines file to find it fast. To open the view with a key, add this line after `setup{}`:
+
+```lua
+rex.bind("shift+cmd+o", "show_routines")
+```
+
+Run Routine and the scheduler write the last start of each routine to `runs.json`, next to the scheduler log.
+
 ## Use a routine machine
 
 With `host`, the routines are on another Rex server, such as a Linux box that is always on. The actions ask their
@@ -136,10 +168,11 @@ host, the iPhone and the iPad get the same actions and the same routines.
 | Action | Arguments | |
 | --- | --- | --- |
 | `run_routine` | `name`, `project` | Run Routine…: start a routine. `project` is the session of one project, or `*` for all. |
-| `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
+| `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent`, `icon`, `color` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
 | `delete_routine` | `name` | Delete Routine…. The tabs it started keep running. |
 | `schedule_routine` | `name`, `schedule`, `tz` | Schedule Routine…: give a routine a schedule, or change it. An empty `schedule` removes it. |
 | `pause_routine` | `name`, `paused` | Pause or Resume Routine…: without `paused`, it changes the routine to the other state. |
+| `show_routines` | | Show Routines: open the [routines view](#the-routines-view). |
 | `list_routines` | | Every routine with its next run, and the projects that Add Routine offers. |
 
 An action asks only for what its arguments leave out, so scripts and agents can use them with `rex do`:
@@ -169,7 +202,7 @@ All are optional.
 
 ```sh
 TZ=America/New_York rex do tests/run.lua   # unit tests
-tests/integration.sh                       # two Rex servers of its own; about two minutes
+tests/integration.sh                       # two Rex servers of its own; about three minutes
 ```
 
 ## Credits

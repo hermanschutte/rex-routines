@@ -71,6 +71,8 @@ local function tick()
     local started, err = pcall(core.run, o, s.routine, nil, false)
     if started then
       log("started " .. s.routine.name .. (s.slots > 1 and (", once for " .. s.slots .. " slots that passed") or ""))
+      local recorded, rerr = pcall(core.record_run, o, s.routine.name, "schedule")
+      if not recorded then log("could not record the start of " .. s.routine.name .. ": " .. tostring(rerr)) end
     else
       log("could not start " .. s.routine.name .. ": " .. tostring(err))
     end

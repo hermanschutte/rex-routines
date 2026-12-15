@@ -19,6 +19,7 @@ require("clock_test")(t)
 require("cron_test")(t)
 require("core_test")(t)
 require("actions_test")(t, repo)
+require("view_test")(t, repo)
 
 local passed, failed = t.summary()
 print(string.format("%d passed, %d failed", passed, failed))

@@ -1,0 +1,146 @@
+-- The routines view: the words of schedules, times, run records, and the lines of the screen.
+local clock = require("rex_agent_scheduler.clock")
+local cron = require("rex_agent_scheduler.cron")
+local core = require("rex_routines.core")
+
+return function(t, repo)
+  t.group("view")
+  local screen = assert(loadfile(repo .. "/screen.lua"))(core, clock, cron)
+  local utc = clock.timegm
+  local zone = assert(clock.from_zdump("UTC", "UTC  -9223372036854775808 = NULL\n", 0))
+  local now = utc { year = 2026, month = 12, day = 15, hour = 10, min = 0 } -- a Tuesday
+
+  local function sh(argv)
+    local r = assert(rex.exec(argv))
+    assert(r.ok, r.stderr)
+    return (r.stdout:gsub("\n$", ""))
+  end
+
+  t.test("schedules in words", function()
+    local want = {
+      ["0 7 * * *"] = "daily 07:00",
+      ["0 7 * * 1-5"] = "weekdays 07:00",
+      ["30 9 * * 0,6"] = "weekends 09:30",
+      ["0 7 * * 2"] = "Tuesdays 07:00",
+      ["0 7 * * 1,4"] = "Mon, Thu 07:00",
+      ["0 7 1 * *"] = "monthly on day 1 07:00",
+      ["* * * * *"] = "every minute",
+      ["*/15 * * * *"] = "every 15 minutes",
+      ["0 * * * *"] = "hourly",
+      ["5 * * * *"] = "hourly at :05",
+      ["0 */6 * * *"] = "every 6 hours",
+      ["30 */2 * * *"] = "every 2 hours at :30",
+    }
+    for expr, words in pairs(want) do t.eq(core.words(expr), words, expr) end
+    -- No words: the cron line shows as it is.
+    for _, expr in ipairs({ "*/7 * * * *", "0 7 1 1 *", "0 7 1 * 1", "0 7,19 * * *", "*/30 9-17 * * 1-5", "x" }) do
+      t.eq(core.words(expr), nil, expr)
+    end
+  end)
+
+  t.test("spans round up to the minute", function()
+    t.eq(core.span(-5), "0m")
+    t.eq(core.span(1), "1m")
+    t.eq(core.span(60), "1m")
+    t.eq(core.span(23 * 3600 + 54 * 60), "23h 54m")
+    t.eq(core.span(86400 + 23 * 3600 + 1), "1d 23h")
+  end)
+
+  t.test("days and times", function()
+    local function at(y, mo, d, h) return utc { year = y, month = mo, day = d, hour = h, min = 0 } end
+    t.eq(core.date_text(now, zone), "Tue 15 Dec 10:00")
+    t.eq(core.day_time(at(2026, 12, 15, 9), now, zone), "today 09:00")
+    t.eq(core.day_time(at(2026, 12, 16, 7), now, zone), "tomorrow 07:00")
+    t.eq(core.day_time(at(2026, 12, 14, 22), now, zone), "yesterday 22:00")
+    t.eq(core.day_time(at(2026, 12, 21, 7), now, zone), "Mon 21 Dec 07:00")
+    t.eq(core.day_time(at(2027, 1, 4, 7), now, zone), "Mon 04 Jan 2027 07:00")
+  end)
+
+  t.test("icons and colors", function()
+    local function routine(extra)
+      local r = { name = "triage", prompt = "/triage", projects = { { session = "app", folder = "~/code/app" } } }
+      for k, v in pairs(extra) do r[k] = v end
+      return r
+    end
+    t.eq(core.check(routine { icon = "🧹", color = "cyan" }), nil)
+    for _, icon in ipairs({ "", "a\nb", string.rep("x", 17) }) do
+      t.ok(core.check(routine { icon = icon }):find("the icon must be a short text", 1, true), icon)
+    end
+    t.ok(core.check(routine { icon = 5 }):find("the icon must be a short text", 1, true))
+    t.ok(core.check(routine { color = "pink" }):find("the color must be one of yellow, magenta", 1, true))
+  end)
+
+  t.test("run records", function()
+    local dir = sh({ "mktemp", "-d" }) .. "/state"
+    local o = { state_dir = dir }
+    t.eq(next(core.read_runs(dir)), nil, "no file: no records")
+    core.record_run(o, "triage", "hand")
+    core.record_run(o, "deps", "schedule")
+    local runs = core.read_runs(dir)
+    t.eq(runs.triage.by, "hand")
+    t.eq(runs.deps.by, "schedule")
+    t.ok(math.abs(runs.triage.at - os.time()) < 5, "the time of the start")
+    t.eq(sh({ "sh", "-c", 'ls -ld "$1" | cut -c1-10', "sh", dir }), "drwx------")
+    t.eq(sh({ "sh", "-c", 'ls "$1"', "sh", dir }), "runs.json", "no lock or temporary file stays")
+  end)
+
+  t.test("the status that matters most", function()
+    local idle, working, blocked, err = { state = "idle" }, { state = "working" }, { state = "blocked" }, { state = "error" }
+    t.eq(screen.worse(nil, nil), nil)
+    t.eq(screen.worse(nil, idle), idle)
+    t.eq(screen.worse(idle, working), working)
+    t.eq(screen.worse(blocked, err), blocked)
+    t.eq(screen.worse(working, err), err)
+    t.eq(screen.worse(working, { state = "unknown" }), working)
+  end)
+
+  -- The screen without its colors.
+  local function render(d, width)
+    local plain = {}
+    for i, line in ipairs(screen.lines(d, width)) do plain[i] = (line:gsub("\27%[[%d;?]*%a", "")) end
+    return plain, table.concat(plain, "\n")
+  end
+  local P = { { session = "app", folder = "~/app" } }
+  local data = {
+    now = now, tz = "UTC", key = "shift+cmd+r", scheduler = true,
+    routines = {
+      { name = "triage", icon = "🧹", color = "cyan", prompt = "x", projects = P, schedule = "0 7 * * *" },
+      { name = "deps", icon = "📦", prompt = "x", projects = P, schedule = "0 9 * * 1", paused = true },
+      { name = "release-notes", prompt = "x", projects = P },
+      { name = "review", icon = "🔎", prompt = "x", projects = P, schedule = "*/30 9-17 * * 1-5" },
+    },
+    runs = { triage = { at = now - 3600, by = "hand" }, review = { at = now - 86400 * 2, by = "schedule" } },
+    status = { triage = { state = "working" }, review = { state = "blocked", kind = "permission" },
+      deps = { state = "done" } },
+  }
+
+  t.test("the screen", function()
+    local lines, text = render(data, 80)
+    t.eq(lines[1], "  Routines" .. string.rep(" ", 52) .. "Tue 15 Dec 10:00")
+    t.eq(lines[2], "  4 routines · 2 running · next 🔎 review in 30m")
+    t.ok(text:find("  ▍ 🧹 triage +◐ working \n  ▍    daily 07:00 · next in 21h 0m %(tomorrow 07:00%)\n"
+      .. "  ▍    last today 09:00 by hand\n"), text)
+    t.ok(text:find("▍    Mondays 09:00 · paused · not started yet", 1, true), "a paused routine has no next start")
+    t.ok(text:find("▍    release%-notes\n  ▍    by hand only · not started yet"), "no icon and no schedule")
+    t.ok(text:find("● needs you · permission", 1, true))
+    t.ok(text:find("*/30 9-17 * * 1-5 · next in 30m (today 10:30) · last Sun 13 Dec 10:00", 1, true),
+      "a cron line without words")
+    t.ok(lines[#lines]:find("^   shift%+cmd%+r  Run Routine +● scheduler running $"), lines[#lines])
+    for _, line in ipairs(lines) do t.ok(screen.width(line) <= 80, "too wide: " .. line) end
+  end)
+
+  t.test("a narrow screen wraps", function()
+    local lines, text = render(data, 40)
+    for _, line in ipairs(lines) do t.ok(screen.width(line) <= 40, "too wide: " .. line) end
+    t.ok(text:find("▍    daily 07:00\n  ▍    next in 21h 0m (tomorrow 07:00)\n", 1, true), text)
+    t.eq(lines[#lines - 1], "   shift+cmd+r  Run Routine")
+    t.eq(lines[#lines], "   ● scheduler running ")
+  end)
+
+  t.test("an empty screen", function()
+    local _, text = render({ now = now, tz = "UTC", routines = {}, runs = {}, status = {} }, 80)
+    t.ok(text:find("0 routines · 0 running\n", 1, true), text)
+    t.ok(text:find("No routines yet. Add one with Add Routine…", 1, true))
+    t.ok(text:find("Run Routine… in the palette +○ no scheduler$"), text)
+  end)
+end

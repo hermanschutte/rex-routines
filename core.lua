@@ -103,10 +103,8 @@ function M.write(file, routines)
   sh('f=$2; if [ -L "$f" ]; then f=$(realpath "$f") || exit 1; fi; mv -f "$1" "$f"', tmp, file)
 end
 
--- Changes the routines in the file: fn changes the list that it gets, and change returns what fn returns. A lock
--- lets one change run at a time, so two changes at the same time both stay. After 5 s, a lock is left from a crash.
-function M.change(file, fn)
-  local lock = file .. ".lock"
+-- Runs fn while it holds the lock (a folder), so one change at a time runs. After 5 s, a lock is left from a crash.
+local function locked(lock, fn)
   sh([[
 i=0
 until mkdir "$1" 2>/dev/null; do
@@ -115,18 +113,52 @@ until mkdir "$1" 2>/dev/null; do
   [ "$i" -lt 100 ] || { echo "cannot lock $1" >&2; exit 1; }
   sleep 0.1
 done]], lock)
-  local ok, result = pcall(function()
-    local routines = M.read(file)
-    local r = fn(routines)
-    M.write(file, routines)
-    return r
-  end)
+  local ok, result = pcall(fn)
   os.remove(lock)
   if not ok then error(result, 0) end
   return result
 end
 
-local KEYS = { name = true, prompt = true, projects = true, agent = true, schedule = true, tz = true, paused = true }
+-- Changes the routines in the file: fn changes the list that it gets, and change returns what fn returns. Two
+-- changes at the same time both stay.
+function M.change(file, fn)
+  return locked(file .. ".lock", function()
+    local routines = M.read(file)
+    local r = fn(routines)
+    M.write(file, routines)
+    return r
+  end)
+end
+
+-- The last start of each routine, from runs.json in the state folder: { [name] = { at = time, by = "hand" or
+-- "schedule" } }.
+function M.read_runs(dir)
+  local f = io.open(dir .. "/runs.json", "r")
+  if f == nil then return {} end
+  local data = rex.json.decode(f:read("*a"))
+  f:close()
+  return type(data) == "table" and data or {}
+end
+
+-- Records that a routine started now, by "hand" or by "schedule".
+function M.record_run(o, name, by)
+  sh('mkdir -p "$1" && chmod 700 "$1"', o.state_dir)
+  local file = o.state_dir .. "/runs.json"
+  locked(file .. ".lock", function()
+    local runs = M.read_runs(o.state_dir)
+    runs[name] = { at = os.time(), by = by }
+    local f = assert(io.open(file .. ".tmp", "w"))
+    f:write(assert(rex.json.encode(runs, { indent = true })), "\n")
+    f:close()
+    assert(os.rename(file .. ".tmp", file))
+  end)
+end
+
+local KEYS = { name = true, prompt = true, projects = true, agent = true, schedule = true, tz = true, paused = true,
+  icon = true, color = true }
+
+-- The colors of the routines view. They are the terminal's own colors, so they follow its theme.
+M.COLORS = { "yellow", "magenta", "cyan", "green", "red", "blue" }
 
 -- Names go to the rex CLI as arguments, so they cannot start with a dash. Returns nil, or what is wrong.
 function M.bad_name(text)
@@ -174,6 +206,14 @@ function M.check(r)
     if c == nil then return what .. err end
   end
   if r.paused ~= nil and type(r.paused) ~= "boolean" then return what .. "paused must be true or false" end
+  if r.icon ~= nil and (type(r.icon) ~= "string" or r.icon == "" or #r.icon > 16 or r.icon:find("%c")) then
+    return what .. "the icon must be a short text, such as an emoji"
+  end
+  if r.color ~= nil then
+    local known = false
+    for _, c in ipairs(M.COLORS) do known = known or r.color == c end
+    if not known then return what .. "the color must be one of " .. table.concat(M.COLORS, ", ") end
+  end
 end
 
 -- Checks every routine and that no two names are the same in any case. Returns nil, or what is wrong.
@@ -252,6 +292,92 @@ function M.next_run(o, r, now)
   local c, err = clock.get(r.tz or o.tz)
   if c == nil then return err end
   return cron.format(cron.next(s, now, c), c) or "never"
+end
+
+local DAYS = { [0] = "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }
+local WEEKLY = { [0] = "Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays" }
+local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
+
+local function members(set, lo, hi)
+  local list = {}
+  for i = lo, hi do if set[i] then table.insert(list, i) end end
+  return list
+end
+
+-- n when the set is lo, lo + n, lo + 2n ... to the end of a cycle of size `cycle` (n > 1 and n divides it), else nil.
+local function step(set, lo, cycle)
+  local list = members(set, lo, lo + cycle - 1)
+  if #list < 2 or list[1] ~= lo then return nil end
+  local n = list[2] - list[1]
+  if n < 2 or cycle % n ~= 0 or #list ~= cycle / n then return nil end
+  for i, v in ipairs(list) do if v ~= lo + (i - 1) * n then return nil end end
+  return n
+end
+
+-- A schedule in words, such as "weekdays 09:00", "Mondays 07:00" or "every 15 minutes", or nil when it has no short
+-- form.
+function M.words(expr)
+  local s = cron.parse(expr)
+  if s == nil or #members(s.month, 1, 12) ~= 12 then return nil end
+  local minutes, hours = members(s.minute, 0, 59), members(s.hour, 0, 23)
+  if #minutes == 1 and #hours == 1 then
+    local at = string.format("%02d:%02d", hours[1], minutes[1])
+    if s.dom_star and s.dow_star then return "daily " .. at end
+    if s.dom_star then
+      local days = members(s.dow, 0, 6)
+      local key = table.concat(days, ",")
+      if key == "1,2,3,4,5" then return "weekdays " .. at end
+      if key == "0,6" then return "weekends " .. at end
+      if #days == 1 then return WEEKLY[days[1]] .. " " .. at end
+      local names = {}
+      for _, d in ipairs(days) do table.insert(names, DAYS[d]) end
+      return table.concat(names, ", ") .. " " .. at
+    end
+    local days = members(s.dom, 1, 31)
+    if s.dow_star and #days == 1 then return "monthly on day " .. days[1] .. " " .. at end
+    return nil
+  end
+  if not (s.dom_star and s.dow_star) then return nil end
+  if #hours == 24 then
+    if #minutes == 60 then return "every minute" end
+    local n = step(s.minute, 0, 60)
+    if n then return "every " .. n .. " minutes" end
+    if #minutes == 1 then return minutes[1] == 0 and "hourly" or string.format("hourly at :%02d", minutes[1]) end
+  end
+  local n = step(s.hour, 0, 24)
+  if #minutes == 1 and n then
+    return "every " .. n .. " hours" .. (minutes[1] == 0 and "" or string.format(" at :%02d", minutes[1]))
+  end
+  return nil
+end
+
+-- A length of time as "1d 23h", "23h 54m" or "12m", rounded up to the minute.
+function M.span(seconds)
+  local m = math.max(0, math.ceil(seconds / 60))
+  local d, h = math.floor(m / 1440), math.floor(m % 1440 / 60)
+  if d > 0 then return d .. "d " .. h .. "h" end
+  if h > 0 then return h .. "h " .. (m % 60) .. "m" end
+  return (m % 60) .. "m"
+end
+
+-- A time as "Mon 07 Dec 09:00", in clock c's time zone.
+function M.date_text(t, c)
+  local d = c.date(t)
+  return string.format("%s %02d %s %02d:%02d", DAYS[d.wday - 1], d.day, MONTHS[d.month], d.hour, d.min)
+end
+
+-- A time as "today 09:00", "tomorrow 09:00", "yesterday 09:00" or "Mon 07 Dec 09:00", in clock c's time zone.
+function M.day_time(t, now, c)
+  local d, n = c.date(t), c.date(now)
+  local days = (clock.timegm{ year = d.year, month = d.month, day = d.day }
+    - clock.timegm{ year = n.year, month = n.month, day = n.day }) / 86400
+  local at = string.format("%02d:%02d", d.hour, d.min)
+  if days == 0 then return "today " .. at end
+  if days == 1 then return "tomorrow " .. at end
+  if days == -1 then return "yesterday " .. at end
+  local text = string.format("%s %02d %s", DAYS[d.wday - 1], d.day, MONTHS[d.month])
+  if d.year ~= n.year then text = text .. " " .. d.year end
+  return text .. " " .. at
 end
 
 -- One line about a routine, for the pickers.

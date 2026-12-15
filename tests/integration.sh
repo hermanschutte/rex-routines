@@ -164,6 +164,18 @@ if grep -qF '"t5"' "$m/routines.json" && grep -qF '"t6"' "$m/routines.json"; the
 check "delete t5" M do delete_routine --args '{"name":"t5"}'
 check "delete t6" M do delete_routine --args '{"name":"t6"}'
 
+echo "== the routines view on m"
+view_has() { M capture -s routines -w Routines 2>/dev/null | grep -qF -- "$1"; }
+routines_tabs() { M window ls -s routines --json | tr -d ' \n' | grep -o '"label":"Routines"' | wc -l | tr -d ' '; }
+check "a tab t1 whose agent waits for you" M window new -s alpha t1 --json -- sh -c 'printf "\033]7501;state=blocked:kind=permission\033\\\\"; exec sleep 600'
+check "show the routines" M do show_routines
+if wait_for 15 view_has "scheduler running"; then ok "the view opens in the session routines"; else fail "view: $(M capture -s routines -w Routines 2>&1)"; fi
+if view_has "by hand only · last" && view_has "every minute · paused · last"; then
+  ok "it shows the schedules and the last starts, by hand and by the scheduler"; else fail "view: $(M capture -s routines -w Routines 2>&1)"; fi
+if wait_for 10 view_has "needs you · permission"; then ok "it shows the status of the newest t1 tab"; else fail "status: $(M capture -s routines -w Routines 2>&1)"; fi
+check "show the routines again" M do show_routines
+if [ "$(routines_tabs)" = 1 ]; then ok "a second Show Routines adds no tab"; else fail "$(routines_tabs) Routines tabs"; fi
+
 echo "== host mode: c keeps nothing and runs everything on m"
 if [ ! -e "$tmp/c/xdg/rex-routines/scheduler.pid" ]; then ok "c runs no scheduler"; else fail "c started a scheduler"; fi
 out=$(C do list_routines)
@@ -180,6 +192,8 @@ if has "$out" '00:00 UTC' && grep -qF '"@daily"' "$m/routines.json"; then ok "c 
 out=$(C do pause_routine --args '{"name":"t2","paused":false}')
 if has "$out" '"paused":false'; then ok "c resumes t2"; else fail "resume: $out"; fi
 check "c deletes t3" C do delete_routine --args '{"name":"t3"}'
+check "c shows the routines" C do show_routines
+if [ "$(routines_tabs)" = 1 ] && ! C ls --json | grep -qF '"routines"'; then ok "the view of m, not a new one on c"; else fail "c view: $(routines_tabs) tabs on m; c: $(C ls --json)"; fi
 if grep -qF '"t3"' "$m/routines.json"; then fail "t3 still in the file"; else ok "t3 is gone"; fi
 
 echo "== the scheduler stops with its server"

@@ -91,7 +91,31 @@ end
 local function run_local(o, args)
   local r = core.find(read_checked(o), args.name)
   if r == nil then error("No routine named " .. args.name, 0) end
-  return { session_id = core.run(o, r, args.project, true) }
+  local session_id = core.run(o, r, args.project, true)
+  -- For the routines view. The routine runs also when the record fails.
+  local ok, err = pcall(core.record_run, o, r.name, "hand")
+  if not ok then io.stderr:write("rex-routines: ", tostring(err), "\n") end
+  return { session_id = session_id }
+end
+
+-- Opens the routines view (view.lua) in the tab Routines of the session routines, or focuses that tab when it is
+-- open already.
+local function show_local(o)
+  local session_id
+  for _, x in ipairs((core.cli(o, nil, { "ls", "--json" }) or {}).sessions or {}) do
+    if type(x.label) == "string" and x.label:lower() == "routines" then session_id = x.session_id end
+  end
+  if session_id then
+    for _, w in ipairs((core.cli(o, nil, { "window", "ls", "-s", session_id, "--json" }) or {}).windows or {}) do
+      if w.label == "Routines" then
+        core.cli(o, nil, { "window", "focus", "-s", session_id, w.window_id })
+        return { session_id = session_id }
+      end
+    end
+  end
+  local args = assert(rex.json.encode({ file = o.file, state_dir = o.state_dir, rex = o.rex, tz = o.tz, key = o.key }))
+  return { session_id = core.open_tab(o, "routines", "Routines",
+    { o.rex, "--autostart=false", "do", here .. "view.lua", "--args", args }, true) }
 end
 
 local function add_local(o, args)
@@ -106,6 +130,8 @@ local function add_local(o, args)
     prompt = args.prompt,
     projects = projects,
     agent = args.agent,
+    icon = args.icon,
+    color = args.color,
     schedule = args.schedule ~= "" and args.schedule or nil,
     tz = args.tz ~= "" and args.tz or nil,
   }
@@ -245,6 +271,15 @@ function M.setup(opts)
     if o.host then return on_host(name, args) end
     return fn(o, args)
   end
+  -- Shows a session after a key or the palette. The app shows a session only when it is on the server of the
+  -- action's session. A CLI client cannot show one, and `rex do` then fails.
+  local function select(ctx, result)
+    if o.host == nil and (ctx.origin == "key" or ctx.origin == "palette") and ctx.server == nil
+      and result and result.session_id then
+      rex.client.queue("session.select", { session_id = result.session_id })
+    end
+    return result
+  end
 
   rex.action{
     name        = "run_routine",
@@ -278,14 +313,7 @@ function M.setup(opts)
           if project == nil then return end
         end
       end
-      local result = perform("run_routine", { name = name, project = project or "*" }, run_local)
-      -- Show the session after a key or the palette. The app shows a session only when it is on the server of the
-      -- action's session. A CLI client cannot show one, and `rex do` then fails.
-      if o.host == nil and (ctx.origin == "key" or ctx.origin == "palette") and ctx.server == nil
-        and result and result.session_id then
-        rex.client.queue("session.select", { session_id = result.session_id })
-      end
-      return result
+      return select(ctx, perform("run_routine", { name = name, project = project or "*" }, run_local))
     end,
   }
 
@@ -296,7 +324,7 @@ function M.setup(opts)
     description = "Add a routine: a name, its projects, a first prompt and, if you like, a schedule.",
     keywords    = "routine agent claude prompt new schedule cron",
     args        = { name = "string?", projects = "array?", prompt = "string?", schedule = "string?", tz = "string?",
-                    agent = "string?" },
+                    agent = "string?", icon = "string?", color = "string?" },
     run         = function(ctx, args)
       -- Each answer that the arguments leave out is asked. The schedule is asked only when something else was.
       local asked = args.name == nil or args.projects == nil or args.prompt == nil
@@ -351,7 +379,7 @@ function M.setup(opts)
       end
 
       return perform("add_routine", { name = name, projects = projects, prompt = prompt, schedule = schedule,
-        tz = args.tz, agent = args.agent }, add_local)
+        tz = args.tz, agent = args.agent, icon = args.icon, color = args.color }, add_local)
     end,
   }
 
@@ -437,6 +465,15 @@ function M.setup(opts)
       end
       return perform("pause_routine", { name = name, paused = args.paused }, pause_local)
     end,
+  }
+
+  rex.action{
+    name        = "show_routines",
+    title       = "Show Routines",
+    category    = "Routines",
+    description = "Open the routines view: each routine with its schedule, its next and last start, and its agent's status.",
+    keywords    = "routine view dashboard status overview",
+    run         = function(ctx) return select(ctx, perform("show_routines", {}, show_local)) end,
   }
 
   rex.action{
