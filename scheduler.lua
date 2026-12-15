@@ -1,0 +1,71 @@
+-- The scheduler of rex-routines. setup{} runs it in the background each time the Rex server loads its config:
+--
+--   rex do scheduler.lua --args '{"file": ..., "state_dir": ..., "rex": ..., "tz": ..., "agent": ...}'
+--
+-- Every 30 seconds it reads the routines file and starts each routine whose schedule came due. Slots that passed
+-- while it was not running (the machine slept, the server restarted) start the routine once. It writes what it does
+-- to scheduler.log in the state folder, and stops when its server stops.
+
+-- The folder of this file. Standard Lua puts "@" before the path; Rex does not.
+local here = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.-)[^/]*$")
+local clock = assert(loadfile(here .. "clock.lua"))()
+local cron = assert(loadfile(here .. "cron.lua"))(clock)
+local core = assert(loadfile(here .. "core.lua"))(clock, cron)
+
+local o = core.options(rex.args)
+local state_file = o.state_dir .. "/state.json"
+
+local function log(text)
+  io.write(os.date("%Y-%m-%d %H:%M:%S "), text, "\n")
+  io.flush()
+end
+
+local function read_state()
+  local f = io.open(state_file, "r")
+  if f == nil then return {} end
+  local data = rex.json.decode(f:read("*a"))
+  f:close()
+  return type(data) == "table" and data or {}
+end
+
+local written
+local function write_state(state)
+  local text = "{}"
+  if next(state) ~= nil then text = assert(rex.json.encode(state, { indent = true })) end
+  if text == written then return end
+  local f = assert(io.open(state_file .. ".tmp", "w"))
+  f:write(text, "\n")
+  f:close()
+  assert(os.rename(state_file .. ".tmp", state_file))
+  written = text
+end
+
+local problem
+local function tick()
+  if rex.call("server.version") == nil then
+    log("the Rex server stopped, so the scheduler stops")
+    rex.stop(0)
+  end
+  local ok, routines = pcall(core.read, o.file)
+  local now_problem = ok and core.check_all(routines) or (not ok and tostring(routines)) or nil
+  if now_problem ~= problem and now_problem then log(o.file .. ": " .. now_problem) end
+  problem = now_problem
+  if not ok then return end
+
+  -- The state is written before the starts, so a start that fails is not tried again on each tick.
+  local start, state = core.due(o, routines, read_state(), os.time())
+  write_state(state)
+  for _, s in ipairs(start) do
+    local started, err = pcall(core.run, o, s.routine)
+    if started then
+      log("started " .. s.routine.name .. (s.slots > 1 and (", once for " .. s.slots .. " slots that passed") or ""))
+    else
+      log("could not start " .. s.routine.name .. ": " .. tostring(err))
+    end
+  end
+end
+
+log("started: routines in " .. o.file .. (o.tz and (", time zone " .. o.tz) or ", the server's time zone"))
+local ok, err = pcall(tick)
+if not ok then log("error: " .. tostring(err)) end
+rex.every(30, tick)

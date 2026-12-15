@@ -1,0 +1,131 @@
+local core = require("rex_routines.core")
+
+return function(t)
+  t.group("core")
+
+  local function routine(extra)
+    local r = { name = "triage", prompt = "/triage", projects = { { session = "app", folder = "~/code/app" } } }
+    for k, v in pairs(extra or {}) do r[k] = v end
+    return r
+  end
+
+  local function sh(argv)
+    local r = assert(rex.exec(argv))
+    assert(r.ok, r.stderr)
+    return (r.stdout:gsub("\n$", ""))
+  end
+
+  t.test("a correct routine passes", function()
+    t.eq(core.check(routine()), nil)
+    t.eq(core.check(routine{ schedule = "0 7 * * 1-5", tz = "Africa/Johannesburg", paused = true, agent = "codex" }), nil)
+  end)
+
+  t.test("wrong routines fail", function()
+    local function fails(want, r)
+      local err = core.check(r)
+      t.ok(err and err:find(want, 1, true), string.format("want an error with %q, got %s", want, tostring(err)))
+    end
+    fails("must be an object", "x")
+    fails("name of a routine is empty", routine{ name = " " })
+    fails("cannot start with a dash", routine{ name = "-x" })
+    fails("control characters", routine{ name = "a\nb" })
+    fails("unknown field sechdule", routine{ sechdule = "@daily" })
+    fails("needs a prompt", routine{ prompt = "" })
+    fails("needs a project", routine{ projects = {} })
+    fails("needs a session and a folder", routine{ projects = { { session = "app" } } })
+    fails("session of ~/x cannot start with a dash", routine{ projects = { { session = "-app", folder = "~/x" } } })
+    fails("two projects in the session App",
+      routine{ projects = { { session = "app", folder = "~/a" }, { session = "App", folder = "~/b" } } })
+    fails("want 5 fields", routine{ schedule = "every day" })
+    fails("bad time zone", routine{ tz = "../etc" })
+    fails("unknown time zone", routine{ tz = "Mars/Olympus" })
+    fails("paused must be true or false", routine{ paused = "yes" })
+    fails("agent must be a command", routine{ agent = "" })
+    t.eq(core.check_all({ routine(), routine{ name = "TRIAGE" } }), "there are two routines named TRIAGE")
+  end)
+
+  t.test("find ignores case and broken entries", function()
+    local r, i = core.find({ "broken", routine() }, "Triage")
+    t.eq(i, 2)
+    t.eq(r.name, "triage")
+  end)
+
+  t.test("the command goes to the folder and passes the prompt as one argument", function()
+    local dir = sh({ "mktemp", "-d" }) .. "/a folder"
+    sh({ "mkdir", dir })
+    local r = routine{ prompt = [[it's "$HOME" -x; `no`]] }
+    local out = sh(core.command(r, dir, [[printf '%s|%s|%s' "$PWD" {name} {prompt}]]))
+    t.eq(out, sh({ "sh", "-c", 'cd "$1" && pwd', "sh", dir }) .. "|triage|" .. r.prompt)
+    -- Without {prompt}, the prompt is the last argument.
+    t.eq(sh(core.command(r, dir, [[printf '%s|']])), r.prompt .. "|")
+    -- ~ is the home folder of the machine that runs the tab.
+    t.eq(sh(core.command(r, "~", [[printf '%s' "$PWD" #]])), sh({ "sh", "-c", 'cd && pwd' }))
+    t.eq(core.command(r, dir, "claude --name {name} -- {prompt}")[3]:match("exec (.*)$"),
+      'claude --name "$3" -- "$2"')
+  end)
+
+  t.test("the file reads and writes", function()
+    local file = sh({ "mktemp", "-d" }) .. "/routines.json"
+    t.eq(#core.read(file), 0, "no file is no routines")
+    core.write(file, {})
+    t.eq(sh({ "cat", file }), "[]")
+    core.write(file, { routine{ schedule = "@daily" } })
+    local back = core.read(file)
+    t.eq(back[1].name, "triage")
+    t.eq(back[1].projects[1].folder, "~/code/app")
+    t.eq(back[1].schedule, "@daily")
+  end)
+
+  t.test("due: a new routine waits for its next slot", function()
+    local o = core.options{}
+    local now = t.at(2026, 12, 15, 9, 0)
+    local start, state = core.due(o, { routine{ schedule = "*/15 * * * *" } }, {}, now)
+    t.eq(#start, 0)
+    t.eq(state.triage, now)
+  end)
+
+  t.test("due: slots that passed start the routine once", function()
+    local o = core.options{}
+    local now = t.at(2026, 12, 15, 9, 0)
+    local start, state = core.due(o, { routine{ schedule = "*/15 * * * *" } }, { triage = now - 3600 }, now)
+    t.eq(#start, 1)
+    t.eq(start[1].slots, 4)
+    t.eq(state.triage, now)
+    start = core.due(o, { routine{ schedule = "*/15 * * * *" } }, { triage = now }, now + 60)
+    t.eq(#start, 0, "nothing until the next slot")
+  end)
+
+  t.test("due: paused routines and routines without a schedule leave the state", function()
+    local o = core.options{}
+    local now = t.at(2026, 12, 15, 9, 0)
+    local routines = { routine{ schedule = "@hourly", paused = true }, routine{ name = "manual" } }
+    local start, state = core.due(o, routines, { triage = now - 7200, manual = now - 7200 }, now)
+    t.eq(#start, 0)
+    t.eq(next(state), nil)
+  end)
+
+  t.test("due and next_run use the time zone of the routine, else the tz option", function()
+    local now = os.time{ year = 2026, month = 12, day = 15, hour = 12, min = 0, sec = 0 }
+    -- 07:00 in Johannesburg is 05:00 UTC.
+    local at5 = now - (now % 86400) + 5 * 3600
+    local r = routine{ schedule = "0 7 * * *", tz = "Africa/Johannesburg" }
+    t.eq(#core.due(core.options{}, { r }, { triage = at5 - 30 }, at5 + 10), 1)
+    t.eq(#core.due(core.options{}, { r }, { triage = at5 - 30 }, at5 - 10), 0)
+    t.ok(core.next_run(core.options{}, r, at5):find("07:00 Africa/Johannesburg", 1, true))
+    r.tz = nil
+    t.ok(core.next_run(core.options{ tz = "Africa/Johannesburg" }, r, at5):find("07:00 Africa/Johannesburg", 1, true))
+    r.paused = true
+    t.eq(core.next_run(core.options{}, r, at5), "paused")
+    r.schedule = nil
+    t.eq(core.next_run(core.options{}, r, at5), nil)
+  end)
+
+  t.test("describe", function()
+    local r = routine{ projects = { { session = "a", folder = "~/a" }, { session = "b", folder = "~/b" } } }
+    t.eq(core.describe(r), "/triage in a, b")
+    r.next = "Wed 2026-12-16 07:00"
+    t.eq(core.describe(r), "/triage in a, b · next Wed 2026-12-16 07:00")
+    r.next = "paused"
+    t.eq(core.describe(r), "/triage in a, b · paused")
+  end)
+end

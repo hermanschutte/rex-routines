@@ -1,0 +1,180 @@
+# rex-routines
+
+Saved prompts for coding agents in [Rex](https://www.superlogical.com/rex). A routine has a name, a first prompt
+and one or more projects. When it starts, it opens a tab in the Rex session of each project and runs your agent
+there with the prompt. Start a routine from the command palette, or give it a schedule and it starts on its own.
+
+For example, `morning-triage` runs `/morning-triage` in two projects at 07:00 on weekdays, and `seo-check` runs
+`/seo-check` in three projects when you choose it.
+
+## Install
+
+```sh
+git clone https://github.com/hermanschutte/rex-routines ~/.config/rex/rex-routines
+```
+
+Add this line to `~/.config/rex/init.lua`, then run `rex config reload`:
+
+```lua
+require("rex-routines").setup{}
+```
+
+The actions are in the command palette, under Routines. To start a routine with a key:
+
+```lua
+require("rex-routines").setup{ key = "shift+cmd+r" }
+```
+
+To update, run `git pull` in `~/.config/rex/rex-routines` and reload the config.
+
+Tested with the Rex servers of Rex for Mac 1.0.1 and Rex 1.0.1 on Linux. A Rex server on Windows does not work: the
+plugin starts programs through `sh`. Schedules with a time zone need `zdump`, which macOS and most Linux systems have.
+
+## Routines
+
+**Add Routine…** asks for a name, the projects, the first prompt and a [cron schedule](#schedules). It offers the
+projects of your other routines and of the `projects` option, and **Other Folder…** for a new one. **Schedule
+Routine…** changes the schedule later. The routines are in
+`~/.config/rex/routines.json`, and you can also change that file:
+
+```json
+[
+  {
+    "name": "morning-triage",
+    "prompt": "/morning-triage",
+    "projects": [
+      { "session": "app", "folder": "~/code/app" },
+      { "session": "api", "folder": "~/code/api" }
+    ],
+    "schedule": "0 7 * * 1-5",
+    "tz": "Europe/Berlin"
+  }
+]
+```
+
+| Field | | |
+| --- | --- | --- |
+| `name` | required | Unique in any case. It names the tab, and Claude Code's session. |
+| `prompt` | required | The first prompt, such as `/morning-triage` or `Check the open pull requests`. |
+| `projects` | required | Each has a `folder` and a `session`: the label of a Rex session. A routine opens a tab in that session, and makes the session when there is none. |
+| `schedule` | none | A cron line. Without one, the routine starts only when you start it. |
+| `tz` | the `tz` option | The time zone of the schedule, such as `America/New_York`. Without it, the server's own. |
+| `agent` | the `agent` option | The command that runs in each tab. See [Agents](#agents). |
+| `paused` | `false` | `true` stops the schedule. You can still start the routine yourself. |
+
+A routine starts the agent in a new tab each time. It does not close earlier tabs or wait for the agent to finish.
+Every user of the machine can see the prompt with `ps` while the agent runs, so keep secrets out of it.
+
+## Schedules
+
+`setup{}` starts the scheduler each time the Rex server loads its config. It is a `rex do` script that runs in the
+background, because `init.lua` cannot use timers. Every 30 seconds it reads the routines file and starts each routine
+whose schedule came due. When a time passes while the machine sleeps or the server is off, the routine starts once
+when the scheduler is back. A config reload restarts the scheduler, and it stops when the server stops.
+
+Schedules run only while the Rex server runs. A laptop that sleeps starts its routines late. For runs on time, keep
+the routines on a machine that stays on, and use it from your laptop with the [`host`](#use-a-routine-machine) option.
+
+A schedule is a cron line of five fields: minute, hour, day of month, month and day of week. Each field is `*`, a
+number, a range `1-5`, a list `1,15` or a step `*/15`. Months and days also take names (`JAN`, `MON`). The shorthands
+are `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly`. Some examples:
+
+| Schedule | Starts |
+| --- | --- |
+| `0 7 * * 1-5` | 07:00 on weekdays |
+| `30 8 * * MON` | 08:30 on Mondays |
+| `0 */4 * * *` | every 4 hours |
+| `0 9 1 * *` | 09:00 on the first day of each month |
+
+When daylight saving time starts, a time that does not exist that day is skipped. When it ends, a time that occurs
+twice starts the routine once.
+
+The scheduler writes what it starts, and each problem, to `~/.local/state/rex-routines/scheduler.log`.
+
+## Agents
+
+The agent is a shell command that runs in the project's folder. `{prompt}` is the prompt and `{name}` is the routine's
+name, each as one argument. When the command has no `{prompt}`, the prompt goes last. The default is:
+
+```
+claude --name {name} -- {prompt}
+```
+
+Set a different default with the `agent` option, or a command for one routine with its `agent` field:
+
+```lua
+require("rex-routines").setup{ agent = "codex {prompt}" }
+```
+
+The tab runs the command through a login shell (`sh -l`), so it finds programs on the `PATH` of your login.
+
+## Use a routine machine
+
+With `host`, the routines are on another Rex server, such as a Linux box that is always on. The actions ask their
+questions on this machine, then run on the host. The tabs open there, and the schedules run there.
+
+On the host, in its `~/.config/rex/init.lua`:
+
+```lua
+require("rex-routines").setup{ tz = "Europe/Berlin" }
+```
+
+On your laptop, with the host's label from `rex hosts`:
+
+```lua
+require("rex-routines").setup{ host = "devbox", key = "shift+cmd+r" }
+```
+
+Rex for iOS runs an action on the server of the session you are in, from that server's config. In a session on the
+host, the iPhone and the iPad get the same actions and the same routines.
+
+## Actions
+
+| Action | Arguments | |
+| --- | --- | --- |
+| `run_routine` | `name`, `project` | Run Routine…: start a routine. `project` is the session of one project, or `*` for all. |
+| `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
+| `delete_routine` | `name` | Delete Routine…. The tabs it started keep running. |
+| `schedule_routine` | `name`, `schedule`, `tz` | Schedule Routine…: give a routine a schedule, or change it. An empty `schedule` removes it. |
+| `pause_routine` | `name`, `paused` | Pause or Resume Routine…: without `paused`, it changes the routine to the other state. |
+| `list_routines` | | Every routine with its next run, and the projects that Add Routine offers. |
+
+An action asks only for what its arguments leave out, so scripts and agents can use them with `rex do`:
+
+```sh
+rex do add_routine --args '{"name": "deps", "prompt": "/update-deps", "projects": ["~/code/app"], "schedule": "0 6 * * MON"}'
+rex do run_routine name=deps
+rex do list_routines
+```
+
+## Options
+
+All are optional.
+
+| Option | Default | |
+| --- | --- | --- |
+| `file` | `~/.config/rex/routines.json` | The routines file. |
+| `agent` | `claude --name {name} -- {prompt}` | The agent of routines without their own. |
+| `tz` | the server's time zone | The time zone of schedules without their own. |
+| `projects` | none | A list of `{ session = "...", folder = "..." }` for Add Routine, or a function that returns one. |
+| `key` | none | A key for Run Routine, such as `"shift+cmd+r"`. |
+| `host` | none | Keep the routines on that Rex host, and start them there. |
+| `scheduler` | `true` | `false`: no schedules on this server. |
+| `rex` | found | The `rex` program. The plugin looks where Rex installs it. |
+| `state_dir` | `~/.local/state/rex-routines` | The scheduler's state and log. |
+
+## Tests
+
+```sh
+TZ=America/New_York rex do tests/run.lua   # unit tests
+tests/integration.sh                       # two Rex servers of its own; about two minutes
+```
+
+## Credits
+
+`cron.lua`, `clock.lua` and their tests come from
+[rex-agent-scheduler](https://github.com/jamespatedev/rex-agent-scheduler) by James Pate, under the MIT License.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
