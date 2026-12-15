@@ -7,13 +7,15 @@ local M = {}
 
 local home = os.getenv("HOME") or ""
 
+-- The folder of the scheduler's pid, state and log. It is fixed, so each config load finds the scheduler that runs.
+M.state_dir = (os.getenv("XDG_STATE_HOME") or (home .. "/.local/state")) .. "/rex-routines"
+
 -- The settings and where the files are, from the options of setup{}.
 function M.options(opts)
   local config = os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")
-  local state = os.getenv("XDG_STATE_HOME") or (home .. "/.local/state")
   local o = {
     file = config .. "/rex/routines.json",
-    state_dir = state .. "/rex-routines",
+    state_dir = M.state_dir,
     agent = "claude --name {name} -- {prompt}",
   }
   for k, v in pairs(opts or {}) do o[k] = v end
@@ -39,10 +41,18 @@ function M.find_rex()
   return "rex"
 end
 
+-- Runs a shell script with arguments. Fails with its error output when it fails.
+local function sh(script, ...)
+  local r, err = rex.exec({ "sh", "-c", script, "sh", ... })
+  if r == nil then error(tostring(err), 0) end
+  if not r.ok then error((r.stderr:gsub("%s+$", "")), 0) end
+  return r.stdout
+end
+
 -- Runs the rex CLI, on host (a label from `rex hosts` or an address) or on this machine's server for nil, and returns
--- the JSON it prints, or nil when it prints nothing.
+-- the JSON it prints, or nil when it prints nothing. It never starts a server: a routine must not start Rex again.
 function M.cli(o, host, argv)
-  local cmd = { o.rex }
+  local cmd = { o.rex, "--autostart=false" }
   if host then
     table.insert(cmd, "-S")
     table.insert(cmd, host)
@@ -71,36 +81,69 @@ function M.read(file)
   f:close()
   if text:match("^%s*$") then return {} end
   local data, derr = rex.json.decode(text)
-  if type(data) ~= "table" then error(file .. ": " .. tostring(derr or "not a list of routines"), 0) end
+  -- A list has only the keys 1 to n. An object, such as {"routines": []}, is not one.
+  local n = 0
+  if type(data) == "table" then for _ in pairs(data) do n = n + 1 end end
+  if type(data) ~= "table" or n ~= #data then error(file .. ": " .. tostring(derr or "not a list of routines"), 0) end
   return data
 end
 
--- Writes the routines to the file, through a temporary file so a failure leaves the old file.
+-- Writes the routines to the file, through a temporary file so a failure leaves the old file. The file is readable
+-- only by you, because prompts can be private, and a symlink stays a symlink: the new text goes to its target.
 function M.write(file, routines)
   local text, err = "[]", nil
   if #routines > 0 then text, err = rex.json.encode(routines, { indent = true }) end
   if text == nil then error(err, 0) end
-  local f, ferr = io.open(file .. ".tmp", "w")
+  local tmp = file .. ".tmp"
+  sh('rm -f "$1" && umask 077 && : >"$1"', tmp)
+  local f, ferr = io.open(tmp, "w")
   if f == nil then error(ferr, 0) end
   f:write(text, "\n")
   f:close()
-  local ok, rerr = os.rename(file .. ".tmp", file)
-  if not ok then error(rerr, 0) end
+  sh('f=$2; if [ -L "$f" ]; then f=$(realpath "$f") || exit 1; fi; mv -f "$1" "$f"', tmp, file)
+end
+
+-- Changes the routines in the file: fn changes the list that it gets, and change returns what fn returns. A lock
+-- lets one change run at a time, so two changes at the same time both stay. After 5 s, a lock is left from a crash.
+function M.change(file, fn)
+  local lock = file .. ".lock"
+  sh([[
+i=0
+until mkdir "$1" 2>/dev/null; do
+  i=$((i + 1))
+  [ "$i" = 50 ] && rmdir "$1" 2>/dev/null
+  [ "$i" -lt 100 ] || { echo "cannot lock $1" >&2; exit 1; }
+  sleep 0.1
+done]], lock)
+  local ok, result = pcall(function()
+    local routines = M.read(file)
+    local r = fn(routines)
+    M.write(file, routines)
+    return r
+  end)
+  os.remove(lock)
+  if not ok then error(result, 0) end
+  return result
 end
 
 local KEYS = { name = true, prompt = true, projects = true, agent = true, schedule = true, tz = true, paused = true }
 
--- Names go to the rex CLI as arguments, so they cannot start with a dash.
-local function bad_name(text)
+-- Names go to the rex CLI as arguments, so they cannot start with a dash. Returns nil, or what is wrong.
+function M.bad_name(text)
   if type(text) ~= "string" or text:match("^%s*$") then return "is empty" end
   if text:sub(1, 1) == "-" then return "cannot start with a dash" end
   if text:find("%c") then return "cannot hold control characters" end
 end
 
+-- A session name. Run Routine uses * for all the projects of a routine.
+function M.bad_session(text)
+  return M.bad_name(text) or (text == "*" and "cannot be *, which means all projects") or nil
+end
+
 -- Checks one routine. Returns nil when it is correct, or what is wrong.
 function M.check(r)
   if type(r) ~= "table" then return "a routine must be an object" end
-  local bad = bad_name(r.name)
+  local bad = M.bad_name(r.name)
   if bad then return "the name of a routine " .. bad end
   local what = r.name .. ": "
   for k in pairs(r) do
@@ -113,7 +156,7 @@ function M.check(r)
     if type(p) ~= "table" or type(p.folder) ~= "string" or p.folder == "" then
       return what .. "each project needs a session and a folder"
     end
-    bad = bad_name(p.session)
+    bad = M.bad_session(p.session)
     if bad then return what .. "the session of " .. p.folder .. " " .. bad end
     -- A start in one project names it by its session.
     if sessions[p.session:lower()] then return what .. "two projects in the session " .. p.session end
@@ -152,19 +195,20 @@ end
 
 -- The command of a routine's tab: go to the folder, then run the agent. In the agent command, {prompt} and {name}
 -- are the prompt and the routine's name, each as one argument. Without {prompt}, the prompt goes last.
--- `sh -l`, because the server's environment often lacks the PATH of a login.
+-- Rex runs a tab's command in the login environment of your shell, so `sh -c` gets the PATH of your own tabs.
 function M.command(r, folder, agent)
   local cmd = (r.agent or agent):gsub("{name}", '"$3"')
   local n
   cmd, n = cmd:gsub("{prompt}", '"$2"')
   if n == 0 then cmd = cmd .. ' "$2"' end
   local script = 'd=$1; case $d in "~"|"~/"*) d=$HOME${d#"~"};; esac; cd -- "$d" && exec ' .. cmd
-  return { "sh", "-lc", script, "sh", folder, r.prompt, r.name }
+  return { "sh", "-c", script, "sh", folder, r.prompt, r.name }
 end
 
 -- Opens a tab named tab that runs argv, in the session with that label (in any case) on this machine's server. It
--- creates the session when there is none. Returns the session's ID.
-function M.open_tab(o, label, tab, argv)
+-- creates the session when there is none. With focus false, the active tab of the session stays active. Returns the
+-- session's ID.
+function M.open_tab(o, label, tab, argv, focus)
   local session_id
   for _, x in ipairs((M.cli(o, nil, { "ls", "--json" }) or {}).sessions or {}) do
     if type(x.label) == "string" and x.label:lower() == label:lower() then session_id = x.session_id end
@@ -173,7 +217,7 @@ function M.open_tab(o, label, tab, argv)
   if session_id == nil then
     cmd = { "new", label, "--window", tab, "--json", "--" }
   else
-    cmd = { "window", "new", "-s", session_id, tab, "--json", "--" }
+    cmd = { "window", "new", "-s", session_id, tab, "--focus=" .. tostring(focus), "--json", "--" }
   end
   for _, a in ipairs(argv) do table.insert(cmd, a) end
   local created = M.cli(o, nil, cmd)
@@ -181,8 +225,10 @@ function M.open_tab(o, label, tab, argv)
 end
 
 -- Starts a routine: a tab named after it in the session of each project, or only of the project whose session is
--- `only` ("*" or nil for all). Returns the ID of the last session.
-function M.run(o, r, only)
+-- `only` ("*" or nil for all). A start by hand (focus true) makes each new tab active. The scheduler (focus false)
+-- leaves the active tabs, so a routine that starts while you type does not get your keys. Returns the ID of the last
+-- session.
+function M.run(o, r, only, focus)
   local projects = r.projects
   if only ~= nil and only ~= "*" then
     projects = {}
@@ -193,7 +239,7 @@ function M.run(o, r, only)
   end
   local session_id
   for _, p in ipairs(projects) do
-    session_id = M.open_tab(o, p.session, r.name, M.command(r, p.folder, o.agent))
+    session_id = M.open_tab(o, p.session, r.name, M.command(r, p.folder, o.agent), focus)
   end
   return session_id
 end

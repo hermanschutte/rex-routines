@@ -27,11 +27,36 @@ local function trim(text)
   return (text:match("^%s*(.-)%s*$"))
 end
 
-local function read_checked(o)
-  local routines = core.read(o.file)
+-- Asks with rex.ui.input until check (which returns nil, or what is wrong) passes. A wrong answer is asked again, so
+-- the earlier answers stay. Returns the answer without spaces at its ends, or nil after a cancel.
+local function ask(q, check)
+  while true do
+    local value = answered(rex.ui.input(q))
+    if value == nil then return nil end
+    value = trim(value)
+    local bad = check(value)
+    if bad == nil then return value end
+    q = { title = bad, placeholder = q.placeholder, value = value }
+  end
+end
+
+local SCHEDULE_HINT = "Minute hour day month weekday: 0 7 * * 1-5 is 07:00 on weekdays. Empty: only by hand"
+
+-- An empty schedule is no schedule.
+local function bad_schedule(v)
+  if v == "" then return nil end
+  local s, err = cron.parse(v)
+  if s == nil then return "Cron " .. err end
+end
+
+local function checked(o, routines)
   local err = core.check_all(routines)
   if err then error(o.file .. ": " .. err, 0) end
   return routines
+end
+
+local function read_checked(o)
+  return checked(o, core.read(o.file))
 end
 
 -- The projects that Add Routine offers: those of the `projects` option, then those of the routines.
@@ -66,11 +91,10 @@ end
 local function run_local(o, args)
   local r = core.find(read_checked(o), args.name)
   if r == nil then error("No routine named " .. args.name, 0) end
-  return { session_id = core.run(o, r, args.project) }
+  return { session_id = core.run(o, r, args.project, true) }
 end
 
 local function add_local(o, args)
-  local routines = core.read(o.file)
   local projects = {}
   for _, p in ipairs(args.projects or {}) do
     -- A folder alone is a project whose session is named after the folder.
@@ -87,57 +111,67 @@ local function add_local(o, args)
   }
   local err = core.check(r)
   if err then error("Not added: " .. err, 0) end
-  local old = core.find(routines, r.name)
-  if old then error("Not added: there is a routine " .. old.name .. " already", 0) end
-  table.insert(routines, r)
-  core.write(o.file, routines)
-  return { added = r.name, next = core.next_run(o, r, os.time()) }
+  return core.change(o.file, function(routines)
+    local old = core.find(routines, r.name)
+    if old then error("Not added: there is a routine " .. old.name .. " already", 0) end
+    table.insert(routines, r)
+    return { added = r.name, next = core.next_run(o, r, os.time()) }
+  end)
 end
 
 local function delete_local(o, args)
-  local routines = core.read(o.file)
-  local r, i = core.find(routines, args.name)
-  if r == nil then error("No routine named " .. args.name, 0) end
-  table.remove(routines, i)
-  core.write(o.file, routines)
-  return { deleted = r.name }
+  return core.change(o.file, function(routines)
+    local r, i = core.find(routines, args.name)
+    if r == nil then error("No routine named " .. args.name, 0) end
+    table.remove(routines, i)
+    return { deleted = r.name }
+  end)
 end
 
 local function schedule_local(o, args)
-  local routines = read_checked(o)
-  local r = core.find(routines, args.name)
-  if r == nil then error("No routine named " .. args.name, 0) end
-  -- An empty schedule removes it. A routine without a schedule has nothing to pause.
-  r.schedule = args.schedule ~= "" and args.schedule or nil
-  if args.tz ~= nil then r.tz = args.tz ~= "" and args.tz or nil end
-  if r.schedule == nil then r.paused = nil end
-  local err = core.check(r)
-  if err then error("Not changed: " .. err, 0) end
-  core.write(o.file, routines)
-  return { name = r.name, schedule = r.schedule, next = core.next_run(o, r, os.time()) }
+  return core.change(o.file, function(routines)
+    local r = core.find(checked(o, routines), args.name)
+    if r == nil then error("No routine named " .. args.name, 0) end
+    -- An empty schedule removes it. A routine without a schedule has nothing to pause.
+    r.schedule = args.schedule ~= "" and args.schedule or nil
+    if args.tz ~= nil then r.tz = args.tz ~= "" and args.tz or nil end
+    if r.schedule == nil then r.paused = nil end
+    local err = core.check(r)
+    if err then error("Not changed: " .. err, 0) end
+    return { name = r.name, schedule = r.schedule, next = core.next_run(o, r, os.time()) }
+  end)
 end
 
 local function pause_local(o, args)
-  local routines = read_checked(o)
-  local r = core.find(routines, args.name)
-  if r == nil then error("No routine named " .. args.name, 0) end
-  if r.schedule == nil then error(r.name .. " has no schedule", 0) end
-  local paused = args.paused
-  if paused == nil then paused = not r.paused end
-  r.paused = paused or nil
-  core.write(o.file, routines)
-  return { name = r.name, paused = paused, next = core.next_run(o, r, os.time()) }
+  return core.change(o.file, function(routines)
+    local r = core.find(checked(o, routines), args.name)
+    if r == nil then error("No routine named " .. args.name, 0) end
+    if r.schedule == nil then error(r.name .. " has no schedule", 0) end
+    local paused = args.paused
+    if paused == nil then paused = not r.paused end
+    r.paused = paused or nil
+    return { name = r.name, paused = paused, next = core.next_run(o, r, os.time()) }
+  end)
 end
 
--- Runs the scheduler (scheduler.lua) in the background with `rex do`. A config reload starts it again, so it stops
--- the copy that runs. The config loads before the server listens, so it waits for the server.
+-- Stops the scheduler (scheduler.lua) that runs, then with run = 1 starts a new one in the background with `rex do`.
+-- A lock lets one starter at a time do this, so two config loads at the same time leave one scheduler. After 5 s, a
+-- lock is left from a starter that died. The config loads before the server listens, so it waits for the server.
 local STARTER = [[
-rex=$1 script=$2 state=$3 args=$4
-mkdir -p "$state" && chmod 700 "$state" || exit 1
+rex=$1 script=$2 state=$3 run=$4 args=$5
 exec >>"$state/scheduler.log" 2>&1 </dev/null
+i=0
+until mkdir "$state/lock" 2>/dev/null; do
+  i=$((i + 1))
+  [ "$i" = 50 ] && rmdir "$state/lock"
+  [ "$i" -lt 100 ] || { echo "rex-routines: cannot lock $state/lock"; exit 1; }
+  sleep 0.1
+done
 old=$(cat "$state/scheduler.pid" 2>/dev/null)
-if [ -n "$old" ] && ps -p "$old" -o args= 2>/dev/null | grep -qF -- "$script"; then kill "$old"; fi
-echo $$ >"$state/scheduler.pid"
+if [ -n "$old" ] && ps -p "$old" -o args= 2>/dev/null | grep -qF scheduler.lua; then kill "$old"; fi
+if [ "$run" = 1 ]; then echo $$ >"$state/scheduler.pid"; else rm -f "$state/scheduler.pid"; fi
+rmdir "$state/lock"
+[ "$run" = 1 ] || exit 0
 i=0
 until "$rex" --autostart=false ls >/dev/null 2>&1; do
   i=$((i + 1))
@@ -147,13 +181,26 @@ done
 exec "$rex" --autostart=false do "$script" --args "$args"
 ]]
 
-local function start_scheduler(o)
-  -- `rex config check` loads this file too. It must not start a scheduler.
+-- Each config load in the Rex server stops the scheduler that runs, and starts a new one when run is true.
+local function scheduler(o, run)
+  -- `rex config check` and `rex do` with this config load this file too. Only the server starts or stops schedulers.
   local parent = rex.exec({ "sh", "-c", 'ps -p "$PPID" -o args=' })
-  if parent and parent.stdout:find(" config check", 1, true) then return end
+  if parent == nil or not parent.stdout:find(" server run", 1, true) then return end
+  if run then
+    local made = rex.exec({ "sh", "-c", 'mkdir -p "$1" && chmod 700 "$1"', "sh", o.state_dir })
+    if made == nil or not made.ok then
+      io.stderr:write("rex-routines: no schedules, because the folder ", o.state_dir, " cannot be made: ",
+        made and made.stderr or "", "\n")
+      return
+    end
+  else
+    local f = io.open(o.state_dir .. "/scheduler.pid")
+    if f == nil then return end
+    f:close()
+  end
   local args = assert(rex.json.encode({ file = o.file, state_dir = o.state_dir, rex = o.rex, tz = o.tz, agent = o.agent }))
-  local h, err = rex.exec.start({ "sh", "-c", STARTER, "sh", o.rex, here .. "scheduler.lua", o.state_dir, args },
-    { detach = true })
+  local h, err = rex.exec.start({ "sh", "-c", STARTER, "sh", o.rex, here .. "scheduler.lua", o.state_dir,
+    run and "1" or "0", args }, { detach = true })
   if h == nil then io.stderr:write("rex-routines: the scheduler did not start: ", tostring(err), "\n") end
 end
 
@@ -166,9 +213,9 @@ end
 --   host       a label from `rex hosts`: keep the routines on that host and start them there
 --   scheduler  false: no schedules on this server
 --   rex        the rex CLI (found where Rex installs it)
---   state_dir  where the scheduler keeps its state and log (~/.local/state/rex-routines)
 function M.setup(opts)
   local o = core.options(opts)
+  o.state_dir = core.state_dir -- not an option: each config load must find the scheduler that runs
   if o.tz ~= nil then assert(clock.get(o.tz)) end
 
   -- On a host, the questions are asked here and the action runs there with every answer. The Rex app names the
@@ -253,7 +300,8 @@ function M.setup(opts)
     run         = function(ctx, args)
       -- Each answer that the arguments leave out is asked. The schedule is asked only when something else was.
       local asked = args.name == nil or args.projects == nil or args.prompt == nil
-      local name = args.name or answered(rex.ui.input{ title = "New routine", placeholder = "Name, such as morning-triage" })
+      local name = args.name or ask({ title = "New routine", placeholder = "Name, such as morning-triage" },
+        function(v) return core.bad_name(v) and ("The name " .. core.bad_name(v)) end)
       if name == nil then return end
       name = trim(name)
 
@@ -278,13 +326,13 @@ function M.setup(opts)
         projects = {}
         for _, id in ipairs(chosen) do
           if id == "other" then
-            local folder = answered(rex.ui.input{ title = "Folder for " .. name, placeholder = "Such as ~/code/app" })
+            local folder = ask({ title = "Folder for " .. name, placeholder = "Such as ~/code/app" },
+              function(v) return v == "" and "A project needs a folder" or nil end)
             if folder == nil then return end
-            folder = trim(folder)
-            local session = answered(rex.ui.input{ title = "Session for " .. folder,
-              value = folder:gsub("/+$", ""):match("[^/]*$") })
+            local session = ask({ title = "Session for " .. folder, value = folder:gsub("/+$", ""):match("[^/]*$") },
+              function(v) return core.bad_session(v) and ("The session " .. core.bad_session(v)) end)
             if session == nil then return end
-            table.insert(projects, { session = trim(session), folder = folder })
+            table.insert(projects, { session = session, folder = folder })
           else
             table.insert(projects, by_id[id])
           end
@@ -292,16 +340,14 @@ function M.setup(opts)
         if #projects == 0 then error("Not added: a routine needs a project", 0) end
       end
 
-      local prompt = args.prompt or answered(rex.ui.input{ title = "First prompt of " .. name,
-        placeholder = "Such as /morning-triage" })
+      local prompt = args.prompt or ask({ title = "First prompt of " .. name, placeholder = "Such as /morning-triage" },
+        function(v) return v == "" and "A routine needs a prompt" or nil end)
       if prompt == nil then return end
 
       local schedule = args.schedule
       if schedule == nil and asked then
-        schedule = answered(rex.ui.input{ title = "Cron schedule of " .. name,
-          placeholder = "Minute hour day month weekday: 0 7 * * 1-5 is 07:00 on weekdays. Empty: only by hand" })
+        schedule = ask({ title = "Cron schedule of " .. name, placeholder = SCHEDULE_HINT }, bad_schedule)
         if schedule == nil then return end
-        schedule = trim(schedule)
       end
 
       return perform("add_routine", { name = name, projects = projects, prompt = prompt, schedule = schedule,
@@ -359,10 +405,9 @@ function M.setup(opts)
         local r = core.find(routines, name)
         if r == nil then error("No routine named " .. name, 0) end
         if schedule == nil then
-          schedule = answered(rex.ui.input{ title = "Cron schedule of " .. r.name, value = r.schedule or "",
-            placeholder = "Minute hour day month weekday: 0 7 * * 1-5 is 07:00 on weekdays. Empty: only by hand" })
+          schedule = ask({ title = "Cron schedule of " .. r.name, value = r.schedule or "", placeholder = SCHEDULE_HINT },
+            bad_schedule)
           if schedule == nil then return end
-          schedule = trim(schedule)
         end
       end
       return perform("schedule_routine", { name = name, schedule = schedule, tz = args.tz }, schedule_local)
@@ -404,7 +449,8 @@ function M.setup(opts)
   }
 
   if o.key then rex.bind(o.key, "run_routine") end
-  if o.host == nil and o.scheduler ~= false then start_scheduler(o) end
+  -- Each config load stops the scheduler that runs, so a config with host or scheduler = false has none.
+  scheduler(o, o.host == nil and o.scheduler ~= false)
 end
 
 return M

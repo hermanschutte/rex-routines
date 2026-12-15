@@ -5,7 +5,8 @@
 #
 #   tests/integration.sh [rex]
 #
-# It takes about two minutes, because it waits for a schedule that comes due each minute.
+# It takes about three minutes, because it waits for a schedule that comes due each minute, and for a scheduler to
+# see that the config left rex-routines out.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,17 +45,19 @@ start_server() { # name, host (empty for none)
   cat >"$d/config/init.lua" <<'EOF'
 local dir = os.getenv("RR_DIR")
 local host = os.getenv("RR_HOST")
+-- The test leaves setup{} out, or turns the scheduler off, with these files.
+if io.open(dir .. "/no-setup") then return end
 require("rex-routines").setup{
   file = dir .. "/routines.json",
-  state_dir = dir .. "/state",
   rex = os.getenv("RR_REX"),
   host = host ~= "" and host or nil,
+  scheduler = io.open(dir .. "/no-scheduler") == nil,
   tz = "Africa/Johannesburg",
   agent = [[sh -c 'printf "%s|%s\n" "$PWD" "$1"; exec sleep 600' sh {prompt}]],
   projects = { { session = "gamma", folder = dir .. "/c" } },
 }
 EOF
-  RR_DIR=$d RR_REX=$rex RR_HOST=$2 REX_SERVER=unix://$d/s.sock \
+  RR_DIR=$d RR_REX=$rex RR_HOST=$2 REX_SERVER=unix://$d/s.sock XDG_STATE_HOME=$d/xdg \
     "$rex" server run --listen "unix://$d/s.sock" --state-dir "$d/server" --config "$d/config/init.lua" \
     --restore=false >"$d/server.log" 2>&1 &
   echo $! >"$d/server.pid"
@@ -64,7 +67,7 @@ EOF
 cleanup() {
   for s in m c; do
     [ -f "$tmp/$s/server.pid" ] && kill "$(cat "$tmp/$s/server.pid")" 2>/dev/null || true
-    pid=$(cat "$tmp/$s/state/scheduler.pid" 2>/dev/null || true)
+    pid=$(cat "$tmp/$s/xdg/rex-routines/scheduler.pid" 2>/dev/null || true)
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   done
   sleep 1
@@ -75,11 +78,13 @@ trap cleanup EXIT
 start_server m ""
 start_server c "unix://$tmp/m/s.sock"
 m=$tmp/m
+ms=$m/xdg/rex-routines
 
 echo "== the actions on m"
 out=$(M do list_routines)
 if has "$out" '"session":"gamma"'; then ok "list offers the projects option"; else fail "list: $out"; fi
 check "add t1" M do add_routine --args "{\"name\":\"t1\",\"prompt\":\"hello \\\"world\\\" -x\",\"projects\":[{\"session\":\"alpha\",\"folder\":\"$m/a\"},{\"session\":\"beta\",\"folder\":\"$m/b\"}]}"
+if [ "$(ls -l "$m/routines.json" | cut -c1-10)" = "-rw-------" ]; then ok "only you can read the file"; else fail "mode: $(ls -l "$m/routines.json")"; fi
 refuse "a name is new in any case" "there is a routine t1 already" M do add_routine --args "{\"name\":\"T1\",\"prompt\":\"p\",\"projects\":[\"$m/a\"]}"
 refuse "a schedule must parse" "want 5 fields" M do add_routine --args "{\"name\":\"t9\",\"prompt\":\"p\",\"projects\":[\"$m/a\"],\"schedule\":\"daily\"}"
 refuse "a project needs a folder" "needs a session and a folder" M do add_routine --args '{"name":"t9","prompt":"p","projects":[{"session":"x"}]}'
@@ -96,12 +101,16 @@ refuse "without answers and without an app, the questions fail" "No answer" M do
 
 echo "== the scheduler on m"
 if [ "$(schedulers "$m")" = 1 ]; then ok "one scheduler runs"; else fail "schedulers: $(schedulers "$m")"; fi
-if grep -qF "time zone Africa/Johannesburg" "$m/state/scheduler.log"; then ok "it logs its start"; else fail "log: $(cat "$m/state/scheduler.log")"; fi
+if grep -qF "time zone Africa/Johannesburg" "$ms/scheduler.log"; then ok "it logs its start"; else fail "log: $(cat "$ms/scheduler.log")"; fi
+check "a session c with its own tab" M new c --window first --json -- sleep 600
 check "add t2, each minute" M do add_routine --args "{\"name\":\"t2\",\"prompt\":\"tick\",\"projects\":[\"$m/c\"],\"schedule\":\"* * * * *\"}"
 if has "$(M do list_routines)" '"next":"'; then ok "list shows the next run"; else fail "no next run: $(M do list_routines)"; fi
-if wait_for 100 grep -qF "started t2" "$m/state/scheduler.log"; then ok "t2 started on its schedule"; else fail "t2: $(cat "$m/state/scheduler.log")"; fi
-if wait_for 10 sh -c "'$rex' --autostart=false -S 'unix://$m/s.sock' capture -s c | grep -qF -- '$m/c|tick'"; then
+if wait_for 100 grep -qF "started t2" "$ms/scheduler.log"; then ok "t2 started on its schedule"; else fail "t2: $(cat "$ms/scheduler.log")"; fi
+if wait_for 10 sh -c "'$rex' --autostart=false -S 'unix://$m/s.sock' capture -s c -w t2 | grep -qF -- '$m/c|tick'"; then
   ok "in the session named after its folder"; else fail "session c: $(M ls 2>&1)"; fi
+active=$(M window ls -s c --json | tr -d ' \n' | sed 's/.*"active_window_id":"\([^"]*\)".*/\1/')
+if M window ls -s c --json | tr -d ' \n' | grep -qF "\"window_id\":\"$active\",\"label\":\"first\""; then
+  ok "the scheduled tab does not take the focus"; else fail "active window: $(M window ls -s c --json)"; fi
 out=$(M do pause_routine --args '{"name":"t2"}')
 if has "$out" '"paused":true'; then ok "pause t2"; else fail "pause: $out"; fi
 if has "$(M do list_routines)" '"next":"paused"'; then ok "list shows it paused"; else fail "list after pause"; fi
@@ -111,20 +120,52 @@ if has "$out" '"schedule":"0 7 * * 1-5"' && has "$out" '07:00 Africa/Johannesbur
 refuse "a new schedule must parse" "Not changed: t1: cron schedule" M do schedule_routine --args '{"name":"t1","schedule":"7am"}'
 out=$(M do schedule_routine --args '{"name":"t1","schedule":""}')
 if has "$out" '"name":"t1"' && ! has "$out" '"schedule"' && ! grep -qF '0 7 * * 1-5' "$m/routines.json"; then ok "an empty schedule removes it"; else fail "unschedule: $out"; fi
-pid=$(cat "$m/state/scheduler.pid")
+pid=$(cat "$ms/scheduler.pid")
 check "reload the config" M config reload
-if wait_for 10 sh -c "[ \"\$(cat '$m/state/scheduler.pid')\" != '$pid' ] && ! kill -0 $pid 2>/dev/null"; then
-  ok "a reload replaces the scheduler"; else fail "after reload: old $pid, new $(cat "$m/state/scheduler.pid")"; fi
+if wait_for 10 sh -c "[ \"\$(cat '$ms/scheduler.pid')\" != '$pid' ] && ! kill -0 $pid 2>/dev/null"; then
+  ok "a reload replaces the scheduler"; else fail "after reload: old $pid, new $(cat "$ms/scheduler.pid")"; fi
 if wait_for 10 sh -c "[ \"\$(ps -eo args | grep -F -- '$m/config/rex-routines/scheduler.lua' | grep -v grep | wc -l | tr -d ' ')\" = 1 ]"; then
   ok "and one scheduler runs"; else fail "schedulers after reload: $(schedulers "$m")"; fi
-before=$(cat "$m/state/scheduler.pid")
-RR_DIR=$m RR_REX=$rex RR_HOST="" REX_SERVER=unix://$m/s.sock "$rex" config check "$m/config/init.lua" >/dev/null 2>&1 || true
+before=$(cat "$ms/scheduler.pid")
+RR_DIR=$m RR_REX=$rex RR_HOST="" REX_SERVER=unix://$m/s.sock XDG_STATE_HOME=$m/xdg "$rex" config check "$m/config/init.lua" >/dev/null 2>&1 || true
 sleep 3
-if [ "$(cat "$m/state/scheduler.pid")" = "$before" ] && [ "$(schedulers "$m")" = 1 ]; then
+if [ "$(cat "$ms/scheduler.pid")" = "$before" ] && [ "$(schedulers "$m")" = 1 ]; then
   ok "rex config check leaves the scheduler alone"; else fail "config check changed the scheduler"; fi
+out=$(cd "$m/config" && RR_DIR=$m RR_REX=$rex RR_HOST="" REX_SERVER=unix://$m/s.sock XDG_STATE_HOME=$m/xdg "$rex" --autostart=false do "$m/config/init.lua" --action list_routines 2>&1 || true)
+sleep 3
+if has "$out" '"name":"t1"' && [ "$(cat "$ms/scheduler.pid")" = "$before" ] && [ "$(schedulers "$m")" = 1 ]; then
+  ok "rex do with the config leaves the scheduler alone"; else fail "rex do with the config: $out; $(schedulers "$m") schedulers"; fi
+M config reload >/dev/null 2>&1 & r1=$!
+M config reload >/dev/null 2>&1 & r2=$!
+wait $r1 $r2 || true
+sleep 3
+if [ "$(schedulers "$m")" = 1 ]; then ok "two reloads at the same time leave one scheduler"; else fail "$(schedulers "$m") schedulers after two reloads"; fi
+touch "$m/no-scheduler"
+check "reload with scheduler = false" M config reload
+if wait_for 10 sh -c "[ \"\$(ps -eo args | grep -F -- '$m/config/rex-routines/scheduler.lua' | grep -v grep | wc -l | tr -d ' ')\" = 0 ]" && [ ! -e "$ms/scheduler.pid" ]; then
+  ok "it stops the scheduler"; else fail "scheduler = false: $(schedulers "$m") schedulers"; fi
+rm "$m/no-scheduler"
+check "reload with the scheduler again" M config reload
+if wait_for 10 sh -c "[ \"\$(ps -eo args | grep -F -- '$m/config/rex-routines/scheduler.lua' | grep -v grep | wc -l | tr -d ' ')\" = 1 ]"; then
+  ok "it starts one"; else fail "$(schedulers "$m") schedulers"; fi
+touch "$m/no-setup"
+check "reload without setup{}" M config reload
+if wait_for 45 sh -c "[ \"\$(ps -eo args | grep -F -- '$m/config/rex-routines/scheduler.lua' | grep -v grep | wc -l | tr -d ' ')\" = 0 ]"; then
+  ok "the scheduler stops on its own"; else fail "without setup: $(schedulers "$m") schedulers"; fi
+rm "$m/no-setup"
+check "reload with setup{} again" M config reload
+if wait_for 10 sh -c "[ \"\$(ps -eo args | grep -F -- '$m/config/rex-routines/scheduler.lua' | grep -v grep | wc -l | tr -d ' ')\" = 1 ]"; then
+  ok "and one scheduler runs again"; else fail "$(schedulers "$m") schedulers"; fi
+M do add_routine --args "{\"name\":\"t5\",\"prompt\":\"p\",\"projects\":[\"$m/a\"]}" >/dev/null 2>&1 & a1=$!
+M do add_routine --args "{\"name\":\"t6\",\"prompt\":\"p\",\"projects\":[\"$m/b\"]}" >/dev/null 2>&1 & a2=$!
+wait $a1 $a2 || true
+if grep -qF '"t5"' "$m/routines.json" && grep -qF '"t6"' "$m/routines.json"; then
+  ok "two adds at the same time both stay"; else fail "two adds: $(cat "$m/routines.json")"; fi
+check "delete t5" M do delete_routine --args '{"name":"t5"}'
+check "delete t6" M do delete_routine --args '{"name":"t6"}'
 
 echo "== host mode: c keeps nothing and runs everything on m"
-if [ ! -e "$tmp/c/state/scheduler.pid" ]; then ok "c runs no scheduler"; else fail "c started a scheduler"; fi
+if [ ! -e "$tmp/c/xdg/rex-routines/scheduler.pid" ]; then ok "c runs no scheduler"; else fail "c started a scheduler"; fi
 out=$(C do list_routines)
 if has "$out" '"name":"t1"' && has "$out" '"name":"t2"'; then ok "c lists the routines of m"; else fail "c list: $out"; fi
 check "c adds t3 on m" C do add_routine --args "{\"name\":\"t3\",\"prompt\":\"from c\",\"projects\":[{\"session\":\"delta\",\"folder\":\"$m/a\"}]}"
@@ -142,7 +183,7 @@ check "c deletes t3" C do delete_routine --args '{"name":"t3"}'
 if grep -qF '"t3"' "$m/routines.json"; then fail "t3 still in the file"; else ok "t3 is gone"; fi
 
 echo "== the scheduler stops with its server"
-pid=$(cat "$m/state/scheduler.pid")
+pid=$(cat "$ms/scheduler.pid")
 kill "$(cat "$m/server.pid")"
 if wait_for 45 sh -c "! kill -0 $pid 2>/dev/null"; then ok "the scheduler stopped"; else fail "the scheduler still runs"; fi
 

@@ -1,0 +1,64 @@
+-- The questions of the actions, with rex.ui stubbed: each wrong answer is asked again, and the earlier answers stay.
+return function(t, repo)
+  t.group("actions")
+
+  local function sh(argv)
+    local r = assert(rex.exec(argv))
+    assert(r.ok, r.stderr)
+    return (r.stdout:gsub("\n$", ""))
+  end
+
+  local dir = sh({ "mktemp", "-d" })
+  local file = dir .. "/routines.json"
+  -- In `rex do`, setup{} defines the actions in this script and starts no scheduler.
+  assert(loadfile(repo .. "/init.lua"))().setup{ file = file, projects = { { session = "alpha", folder = dir } } }
+  local core = require("rex_routines.core")
+
+  -- Answers the questions in turn and keeps each title it was asked with.
+  local function answer(list)
+    local titles = {}
+    local input, pick = rex.ui.input, rex.ui.pick
+    local function next_answer(q)
+      table.insert(titles, q.title)
+      return table.remove(list, 1)
+    end
+    rex.ui.input, rex.ui.pick = next_answer, next_answer
+    return titles, function() rex.ui.input, rex.ui.pick = input, pick end
+  end
+
+  t.test("add asks a wrong answer again", function()
+    local titles, restore = answer({ "-x", "t1", { "p1" }, "", "hello", "7am", "0 7 * * *" })
+    local r, err = rex.invoke("add_routine")
+    restore()
+    t.eq(err, nil)
+    t.eq(r.added, "t1")
+    t.eq(titles[2], "The name cannot start with a dash")
+    t.eq(titles[5], "A routine needs a prompt")
+    t.ok(titles[7]:find('Cron schedule "7am": want 5 fields', 1, true), titles[7])
+    local saved = core.read(file)[1]
+    t.eq(saved.prompt, "hello")
+    t.eq(saved.schedule, "0 7 * * *")
+    t.eq(saved.projects[1].session, "alpha")
+  end)
+
+  t.test("other folder asks a wrong folder and session again", function()
+    local titles, restore = answer({ "t2", { "other" }, "", dir .. "/x", "*", "x", "p", "" })
+    local r, err = rex.invoke("add_routine")
+    restore()
+    t.eq(err, nil)
+    t.eq(r.added, "t2")
+    t.eq(titles[4], "A project needs a folder")
+    t.eq(titles[6], "The session cannot be *, which means all projects")
+    t.eq(core.read(file)[2].projects[1].session, "x")
+  end)
+
+  t.test("schedule asks a wrong cron line again", function()
+    local titles, restore = answer({ "bad", "" })
+    local r, err = rex.invoke("schedule_routine", { name = "t1" })
+    restore()
+    t.eq(err, nil)
+    t.eq(r.schedule, nil)
+    t.ok(titles[2]:find('Cron schedule "bad"', 1, true), titles[2])
+    t.eq(core.read(file)[1].schedule, nil)
+  end)
+end

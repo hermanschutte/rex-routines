@@ -70,7 +70,9 @@ Every user of the machine can see the prompt with `ps` while the agent runs, so 
 `setup{}` starts the scheduler each time the Rex server loads its config. It is a `rex do` script that runs in the
 background, because `init.lua` cannot use timers. Every 30 seconds it reads the routines file and starts each routine
 whose schedule came due. When a time passes while the machine sleeps or the server is off, the routine starts once
-when the scheduler is back. A config reload restarts the scheduler, and it stops when the server stops.
+when the scheduler is back. A scheduled routine opens its tabs without making them active, so it does not get your
+keys. A config reload restarts the scheduler, and it stops when the server stops. A reload stops it when the config
+has `host` or `scheduler = false`, and within 30 seconds when the config no longer calls `setup{}`.
 
 Schedules run only while the Rex server runs. A laptop that sleeps starts its routines late. For runs on time, keep
 the routines on a machine that stays on, and use it from your laptop with the [`host`](#use-a-routine-machine) option.
@@ -89,7 +91,8 @@ are `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly`. Some examples:
 When daylight saving time starts, a time that does not exist that day is skipped. When it ends, a time that occurs
 twice starts the routine once.
 
-The scheduler writes what it starts, and each problem, to `~/.local/state/rex-routines/scheduler.log`.
+The scheduler writes what it starts, and each problem, to `~/.local/state/rex-routines/scheduler.log`
+(`$XDG_STATE_HOME/rex-routines` when you set `XDG_STATE_HOME`).
 
 ## Agents
 
@@ -106,7 +109,7 @@ Set a different default with the `agent` option, or a command for one routine wi
 require("rex-routines").setup{ agent = "codex {prompt}" }
 ```
 
-The tab runs the command through a login shell (`sh -l`), so it finds programs on the `PATH` of your login.
+Rex runs the command in the login environment of your shell, so it finds the programs of your own tabs.
 
 ## Use a routine machine
 
@@ -156,12 +159,11 @@ All are optional.
 | `file` | `~/.config/rex/routines.json` | The routines file. |
 | `agent` | `claude --name {name} -- {prompt}` | The agent of routines without their own. |
 | `tz` | the server's time zone | The time zone of schedules without their own. |
-| `projects` | none | A list of `{ session = "...", folder = "..." }` for Add Routine, or a function that returns one. |
+| `projects` | none | A list of `{ session = "...", folder = "..." }` for Add Routine, or a function that returns one. With `host`, set it on the host: Add Routine offers the host's projects. |
 | `key` | none | A key for Run Routine, such as `"shift+cmd+r"`. |
 | `host` | none | Keep the routines on that Rex host, and start them there. |
 | `scheduler` | `true` | `false`: no schedules on this server. |
 | `rex` | found | The `rex` program. The plugin looks where Rex installs it. |
-| `state_dir` | `~/.local/state/rex-routines` | The scheduler's state and log. |
 
 ## Tests
 

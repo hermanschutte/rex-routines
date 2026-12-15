@@ -4,7 +4,8 @@
 --
 -- Every 30 seconds it reads the routines file and starts each routine whose schedule came due. Slots that passed
 -- while it was not running (the machine slept, the server restarted) start the routine once. It writes what it does
--- to scheduler.log in the state folder, and stops when its server stops.
+-- to scheduler.log in the state folder. It stops when its server stops, when a config load stops it, and when a
+-- config load leaves rex-routines out.
 
 -- The folder of this file. Standard Lua puts "@" before the path; Rex does not.
 local here = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.-)[^/]*$")
@@ -40,11 +41,22 @@ local function write_state(state)
   written = text
 end
 
-local problem
+local problem, generation
 local function tick()
-  if rex.call("server.version") == nil then
+  local status = rex.call("server.status")
+  if status == nil then
     log("the Rex server stopped, so the scheduler stops")
     rex.stop(0)
+  end
+  -- A config load without setup{} cannot stop this scheduler, so after each load it checks that rex-routines is there.
+  local now_generation = status.config and status.config.generation
+  if now_generation ~= generation then
+    generation = now_generation
+    local _, err = rex.invoke("list_routines")
+    if err and tostring(err):find('defines no action "list_routines"', 1, true) then
+      log("the config no longer loads rex-routines, so the scheduler stops")
+      rex.stop(0)
+    end
   end
   local ok, routines = pcall(core.read, o.file)
   local now_problem = ok and core.check_all(routines) or (not ok and tostring(routines)) or nil
@@ -56,7 +68,7 @@ local function tick()
   local start, state = core.due(o, routines, read_state(), os.time())
   write_state(state)
   for _, s in ipairs(start) do
-    local started, err = pcall(core.run, o, s.routine)
+    local started, err = pcall(core.run, o, s.routine, nil, false)
     if started then
       log("started " .. s.routine.name .. (s.slots > 1 and (", once for " .. s.slots .. " slots that passed") or ""))
     else

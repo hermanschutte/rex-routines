@@ -34,6 +34,7 @@ return function(t)
     fails("needs a project", routine{ projects = {} })
     fails("needs a session and a folder", routine{ projects = { { session = "app" } } })
     fails("session of ~/x cannot start with a dash", routine{ projects = { { session = "-app", folder = "~/x" } } })
+    fails("session of ~/x cannot be *", routine{ projects = { { session = "*", folder = "~/x" } } })
     fails("two projects in the session App",
       routine{ projects = { { session = "app", folder = "~/a" }, { session = "App", folder = "~/b" } } })
     fails("want 5 fields", routine{ schedule = "every day" })
@@ -62,6 +63,8 @@ return function(t)
     t.eq(sh(core.command(r, "~", [[printf '%s' "$PWD" #]])), sh({ "sh", "-c", 'cd && pwd' }))
     t.eq(core.command(r, dir, "claude --name {name} -- {prompt}")[3]:match("exec (.*)$"),
       'claude --name "$3" -- "$2"')
+    -- Not a login shell: Rex gives the tab your login environment already, and `sh -l` can change PATH.
+    t.eq(core.command(r, dir, "claude")[2], "-c")
   end)
 
   t.test("the file reads and writes", function()
@@ -74,6 +77,45 @@ return function(t)
     t.eq(back[1].name, "triage")
     t.eq(back[1].projects[1].folder, "~/code/app")
     t.eq(back[1].schedule, "@daily")
+  end)
+
+  t.test("the file is readable only by you, and a symlink stays one", function()
+    local dir = sh({ "mktemp", "-d" })
+    local file = dir .. "/routines.json"
+    core.write(file, { routine() })
+    t.eq(sh({ "sh", "-c", 'ls -l "$1" | cut -c1-10', "sh", file }), "-rw-------")
+    sh({ "mkdir", dir .. "/dotfiles" })
+    sh({ "mv", file, dir .. "/dotfiles/routines.json" })
+    sh({ "ln", "-s", dir .. "/dotfiles/routines.json", file })
+    core.write(file, { routine(), routine{ name = "two" } })
+    t.ok(rex.exec({ "test", "-L", file }).ok, "the symlink stays")
+    t.eq(#core.read(dir .. "/dotfiles/routines.json"), 2, "its target has the new routines")
+  end)
+
+  t.test("a file that is not a list fails", function()
+    local file = sh({ "mktemp", "-d" }) .. "/routines.json"
+    for _, text in ipairs({ '{"routines": []}', '{"1": {"name": "x"}, "routines": []}', '"x"' }) do
+      local f = io.open(file, "w")
+      f:write(text)
+      f:close()
+      local ok, err = pcall(core.read, file)
+      t.ok(not ok and tostring(err):find("not a list of routines", 1, true), text .. ": " .. tostring(err))
+    end
+  end)
+
+  t.test("change writes what fn changes, and an error changes nothing", function()
+    local file = sh({ "mktemp", "-d" }) .. "/routines.json"
+    t.eq(core.change(file, function(routines) table.insert(routines, routine()) return "added" end), "added")
+    t.eq(#core.read(file), 1)
+    local ok, err = pcall(core.change, file, function(routines)
+      table.insert(routines, routine{ name = "two" })
+      error("no", 0)
+    end)
+    t.eq(ok, false)
+    t.eq(err, "no")
+    t.eq(#core.read(file), 1, "nothing written")
+    t.ok(io.open(file .. ".lock") == nil, "the lock is gone")
+    t.eq(core.change(file, function() return "again" end), "again", "the next change gets the lock")
   end)
 
   t.test("due: a new routine waits for its next slot", function()
