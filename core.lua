@@ -157,8 +157,9 @@ end
 local KEYS = { name = true, prompt = true, projects = true, agent = true, schedule = true, tz = true, paused = true,
   icon = true, color = true }
 
--- The colors of the routines view. They are the terminal's own colors, so they follow its theme.
-M.COLORS = { "yellow", "magenta", "cyan", "green", "red", "blue" }
+-- The colors of the routines view, in the order that routines without a color get them. They are the theme's own
+-- colors, so the view is readable in light and dark themes.
+M.COLORS = { "yellow", "blue", "cyan", "green", "magenta", "red" }
 
 -- Names go to the rex CLI as arguments, so they cannot start with a dash. Returns nil, or what is wrong.
 function M.bad_name(text)

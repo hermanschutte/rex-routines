@@ -62,7 +62,7 @@ Routine…** changes the schedule later. The routines are in
 | `agent` | the `agent` option | The command that runs in each tab. See [Agents](#agents). |
 | `paused` | `false` | `true` stops the schedule. You can still start the routine yourself. |
 | `icon` | none | An emoji or a short text before the name in the [routines view](#the-routines-view). |
-| `color` | by place | The color of the routine in the routines view: `yellow`, `magenta`, `cyan`, `green`, `red` or `blue`. These are the colors of your terminal theme. |
+| `color` | by place | The color of the routine in the routines view: `yellow`, `blue`, `cyan`, `green`, `magenta` or `red`. These are the colors of your terminal theme. |
 
 A routine starts the agent in a new tab each time. It does not close earlier tabs or wait for the agent to finish.
 Every user of the machine can see the prompt with `ps` while the agent runs, so keep secrets out of it.

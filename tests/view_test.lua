@@ -67,7 +67,7 @@ return function(t, repo)
       t.ok(core.check(routine { icon = icon }):find("the icon must be a short text", 1, true), icon)
     end
     t.ok(core.check(routine { icon = 5 }):find("the icon must be a short text", 1, true))
-    t.ok(core.check(routine { color = "pink" }):find("the color must be one of yellow, magenta", 1, true))
+    t.ok(core.check(routine { color = "pink" }):find("the color must be one of yellow, blue, cyan", 1, true))
   end)
 
   t.test("run records", function()
@@ -82,6 +82,20 @@ return function(t, repo)
     t.ok(math.abs(runs.triage.at - os.time()) < 5, "the time of the start")
     t.eq(sh({ "sh", "-c", 'ls -ld "$1" | cut -c1-10', "sh", dir }), "drwx------")
     t.eq(sh({ "sh", "-c", 'ls "$1"', "sh", dir }), "runs.json", "no lock or temporary file stays")
+  end)
+
+  t.test("keys with Mac symbols", function()
+    t.eq(screen.keycap("shift+cmd+r"), "⇧⌘R")
+    t.eq(screen.keycap("cmd+shift+p"), "⇧⌘P", "in the Mac order")
+    t.eq(screen.keycap("ctrl+alt+k"), "⌃⌥K")
+  end)
+
+  t.test("emoji take two columns", function()
+    t.eq(screen.width("🧹"), 2)
+    t.eq(screen.width("⏰"), 2, "an emoji below U+1F000")
+    t.eq(screen.width("☕"), 2)
+    t.eq(screen.width("⌘·▍"), 3, "symbols that are not emoji")
+    t.eq(screen.width("👩‍💻"), 4, "two emoji and a joiner")
   end)
 
   t.test("the status that matters most", function()
@@ -125,7 +139,7 @@ return function(t, repo)
     t.ok(text:find("● needs you · permission", 1, true))
     t.ok(text:find("*/30 9-17 * * 1-5 · next in 30m (today 10:30) · last Sun 13 Dec 10:00", 1, true),
       "a cron line without words")
-    t.ok(lines[#lines]:find("^   shift%+cmd%+r  Run Routine +● scheduler running $"), lines[#lines])
+    t.ok(lines[#lines]:find("^   ⇧⌘R  run     ⌘⇧P  Routines… +● scheduler running $"), lines[#lines])
     for _, line in ipairs(lines) do t.ok(screen.width(line) <= 80, "too wide: " .. line) end
   end)
 
@@ -133,7 +147,7 @@ return function(t, repo)
     local lines, text = render(data, 40)
     for _, line in ipairs(lines) do t.ok(screen.width(line) <= 40, "too wide: " .. line) end
     t.ok(text:find("▍    daily 07:00\n  ▍    next in 21h 0m (tomorrow 07:00)\n", 1, true), text)
-    t.eq(lines[#lines - 1], "   shift+cmd+r  Run Routine")
+    t.eq(lines[#lines - 1], "   ⇧⌘R  run     ⌘⇧P  Routines…")
     t.eq(lines[#lines], "   ● scheduler running ")
   end)
 
@@ -141,6 +155,6 @@ return function(t, repo)
     local _, text = render({ now = now, tz = "UTC", routines = {}, runs = {}, status = {} }, 80)
     t.ok(text:find("0 routines · 0 running\n", 1, true), text)
     t.ok(text:find("No routines yet. Add one with Add Routine…", 1, true))
-    t.ok(text:find("Run Routine… in the palette +○ no scheduler$"), text)
+    t.ok(text:find("\n   ⌘⇧P  Routines… +○ no scheduler$"), text)
   end)
 end

@@ -5,14 +5,33 @@ local core, clock, cron = ...
 
 local M = {}
 
--- The terminal's own colors, so the view follows its theme.
-local FG = { red = "91", green = "92", yellow = "93", blue = "94", magenta = "95", cyan = "96" }
+-- The theme's own colors, so the view is readable in light and dark themes. The normal colors, not the bright
+-- ones: bright yellow is hard to read on white. A badge is reverse video: its color fills it, and the text has the
+-- theme's background color.
+local FG = { red = "31", green = "32", yellow = "33", blue = "34", magenta = "35", cyan = "36" }
+local DONE, WORKING, NEEDS_YOU = "32;7", "33;7", "31;7"
+local CHIP = "97;100"
 
 local function paint(codes, text)
   return "\27[" .. codes .. "m" .. text .. "\27[0m"
 end
 
 local CHAR = "[%z\1-\127\192-\247][\128-\191]*"
+
+-- Emoji below U+1F000 that terminals show in two columns (East Asian Width W), as ranges.
+local WIDE = { 0x231A, 0x231B, 0x2329, 0x232A, 0x23E9, 0x23EC, 0x23F0, 0x23F0, 0x23F3, 0x23F3, 0x25FD, 0x25FE,
+  0x2614, 0x2615, 0x2648, 0x2653, 0x267F, 0x267F, 0x2693, 0x2693, 0x26A1, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE,
+  0x26C4, 0x26C5, 0x26CE, 0x26CE, 0x26D4, 0x26D4, 0x26EA, 0x26EA, 0x26F2, 0x26F3, 0x26F5, 0x26F5, 0x26FA, 0x26FA,
+  0x26FD, 0x26FD, 0x2705, 0x2705, 0x270A, 0x270B, 0x2728, 0x2728, 0x274C, 0x274C, 0x274E, 0x274E, 0x2753, 0x2755,
+  0x2757, 0x2757, 0x2795, 0x2797, 0x27B0, 0x27B0, 0x27BF, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B50, 0x2B55, 0x2B55 }
+
+local function wide(cp)
+  if cp >= 0x1F000 then return true end
+  for i = 1, #WIDE, 2 do
+    if cp >= WIDE[i] and cp <= WIDE[i + 1] then return true end
+  end
+  return false
+end
 
 -- The columns that text takes in a terminal. Emoji take two, and joiners and variation selectors take none.
 function M.width(text)
@@ -26,7 +45,7 @@ function M.width(text)
     elseif b >= 0xC0 then cp = (b % 0x20) * 0x40 + more(2) end
     if cp == 0x200D or (cp >= 0xFE00 and cp <= 0xFE0F) then
       w = w + 0
-    elseif cp >= 0x1F000 then
+    elseif wide(cp) then
       w = w + 2
     else
       w = w + 1
@@ -62,12 +81,23 @@ local function badge(st)
   if st == nil then return nil end
   local state = RANK[st.state] and st.state or "idle"
   if state == "blocked" then
-    return " ● needs you" .. (KINDS[st.kind] and (" · " .. st.kind) or "") .. " ", "97;41"
+    return " ● needs you" .. (KINDS[st.kind] and (" · " .. st.kind) or "") .. " ", NEEDS_YOU
   end
-  if state == "error" then return " ✕ error ", "97;41" end
-  if state == "working" then return " ◐ working ", "30;43" end
-  if state == "done" then return " ✓ done ", "30;42" end
+  if state == "error" then return " ✕ error ", NEEDS_YOU end
+  if state == "working" then return " ◐ working ", WORKING end
+  if state == "done" then return " ✓ done ", DONE end
   return " ○ idle ", "2"
+end
+
+-- A key such as "shift+cmd+r" with the Mac symbols, in the Mac order: ⇧⌘R.
+function M.keycap(key)
+  local mods, last = {}, key
+  for part in key:gmatch("[^+]+") do
+    last = part
+    mods[part:lower()] = true
+  end
+  return ((mods.ctrl or mods.control) and "⌃" or "") .. ((mods.alt or mods.opt or mods.option) and "⌥" or "")
+    .. (mods.shift and "⇧" or "") .. ((mods.cmd or mods.command or mods.super) and "⌘" or "") .. last:upper()
 end
 
 -- The lines of the view for a terminal `width` columns wide. d holds:
@@ -158,11 +188,17 @@ function M.lines(d, width)
 
   add("")
   add(paint("2", string.rep("─", inner)))
-  local hint = d.key and (" " .. d.key .. " ") or "Run Routine… in the palette"
-  local left = d.key and (paint("7", hint) .. " Run Routine") or paint("2", hint)
-  local lw = M.width(hint) + (d.key and 12 or 0)
+  -- Key chips: the key of Run Routine, then the command palette, which has every action under "Routines".
+  local left, lw = "", 0
+  local function chip(key, label)
+    local cap = " " .. key .. " "
+    left = left .. (lw > 0 and "    " or "") .. paint(CHIP, cap) .. " " .. paint("2", label)
+    lw = lw + (lw > 0 and 4 or 0) + M.width(cap) + 1 + M.width(label)
+  end
+  if d.key then chip(M.keycap(d.key), "run") end
+  chip("⌘⇧P", "Routines…")
   local sched = d.scheduler and " ● scheduler running " or "○ no scheduler"
-  pair(left, lw, paint(d.scheduler and "30;42" or "2", sched), M.width(sched))
+  pair(left, lw, paint(d.scheduler and DONE or "2", sched), M.width(sched))
   return lines
 end
 
