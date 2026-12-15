@@ -49,6 +49,71 @@ local function bad_schedule(v)
   if s == nil then return "Cron " .. err end
 end
 
+-- The icons that Add Routine and Edit Routine offer. The word after each is for the filter.
+local ICONS = {
+  { "☀️", "Morning" }, { "🌙", "Evening" }, { "🔎", "Review" }, { "🧪", "Tests" }, { "🐛", "Bugs" },
+  { "🚀", "Release" }, { "📦", "Dependencies" }, { "🔒", "Security" }, { "📝", "Writing" }, { "📈", "Growth" },
+  { "📊", "Report" }, { "💳", "Payments" }, { "📥", "Inbox" }, { "🧹", "Clean-up" }, { "🔔", "Alerts" },
+}
+
+-- Asks for the icon of a routine: one of ICONS, none, or a typed one. Returns "" for none, or nil after a cancel.
+local function choose_icon(name, current)
+  local items = { { id = "none", title = "No Icon", subtitle = "Only the name" } }
+  for _, e in ipairs(ICONS) do table.insert(items, { id = e[1], title = e[1] .. "  " .. e[2] }) end
+  table.insert(items, { id = "other", title = "Other Icon…", subtitle = "Type an emoji or a short text", icon = "plus" })
+  local id = answered(rex.ui.pick{ title = "Icon of " .. name, placeholder = "Filter icons", items = items })
+  if id == "none" then return "" end
+  if id ~= "other" then return id end
+  return ask({ title = "Icon of " .. name, placeholder = "An emoji or a short text. Empty: no icon", value = current or "" },
+    function(v) return v ~= "" and core.bad_icon(v) and ("The icon " .. core.bad_icon(v)) or nil end)
+end
+
+-- Asks for the color of a routine in the routines view. Returns "" for the color of its place, or nil after a cancel.
+local function choose_color(name)
+  local items = { { id = "none", title = "By Place", subtitle = "The color of its place in the list" } }
+  for _, c in ipairs(core.COLORS) do table.insert(items, { id = c, title = c:sub(1, 1):upper() .. c:sub(2) }) end
+  local id = answered(rex.ui.pick{ title = "Color of " .. name, placeholder = "Filter colors", items = items })
+  if id == "none" then return "" end
+  return id
+end
+
+-- Asks for the projects of a routine: a pick of the known projects, with the current ones chosen, and Other Folder…
+-- for a new one. Returns the projects, or nil after a cancel.
+local function choose_projects(name, known, current)
+  local items, by_id = {}, {}
+  for i, p in ipairs(known) do
+    local chosen
+    for _, c in ipairs(current or {}) do
+      if c.session:lower() == p.session:lower() and c.folder == p.folder then chosen = true end
+    end
+    by_id["p" .. i] = p
+    table.insert(items, { id = "p" .. i, title = p.session, subtitle = p.folder, icon = "folder", selected = chosen })
+  end
+  table.insert(items, { id = "other", title = "Other Folder…", subtitle = "Type a folder and a session name",
+    icon = "plus" })
+  local chosen = { "other" }
+  if #items > 1 then
+    chosen = answered(rex.ui.pick{ title = "Projects of " .. name, placeholder = "Filter projects", items = items,
+      multiple = true, confirm = "Use these projects" })
+    if chosen == nil then return nil end
+  end
+  local projects = {}
+  for _, id in ipairs(chosen) do
+    if id == "other" then
+      local folder = ask({ title = "Folder for " .. name, placeholder = "Such as ~/code/app" },
+        function(v) return v == "" and "A project needs a folder" or nil end)
+      if folder == nil then return nil end
+      local session = ask({ title = "Session for " .. folder, value = folder:gsub("/+$", ""):match("[^/]*$") },
+        function(v) return core.bad_session(v) and ("The session " .. core.bad_session(v)) end)
+      if session == nil then return nil end
+      table.insert(projects, { session = session, folder = folder })
+    else
+      table.insert(projects, by_id[id])
+    end
+  end
+  return projects
+end
+
 local function checked(o, routines)
   local err = core.check_all(routines)
   if err then error(o.file .. ": " .. err, 0) end
@@ -132,13 +197,18 @@ local function show_local(o)
   return result
 end
 
-local function add_local(o, args)
+-- The projects of the arguments. A folder alone is a project whose session is named after the folder.
+local function project_list(list)
   local projects = {}
-  for _, p in ipairs(args.projects or {}) do
-    -- A folder alone is a project whose session is named after the folder.
+  for _, p in ipairs(list) do
     if type(p) == "string" then p = { session = p:gsub("/+$", ""):match("[^/]*$"), folder = p } end
     table.insert(projects, p)
   end
+  return projects
+end
+
+local function add_local(o, args)
+  local projects = project_list(args.projects or {})
   local r = {
     name = type(args.name) == "string" and trim(args.name) or args.name,
     prompt = args.prompt,
@@ -168,6 +238,40 @@ local function delete_local(o, args)
     local ok, err = pcall(core.forget_run, o, r.name)
     if not ok then io.stderr:write("rex-routines: ", tostring(err), "\n") end
     return { deleted = r.name }
+  end)
+end
+
+-- Changes the fields of a routine that the arguments give. An empty text removes a schedule, a time zone, an icon or
+-- a color.
+local function edit_local(o, args)
+  return core.change(o.file, function(routines)
+    local r = core.find(checked(o, routines), args.name)
+    if r == nil then error("No routine named " .. args.name, 0) end
+    local old = r.name
+    if args.new_name ~= nil then
+      r.name = trim(args.new_name)
+      for _, other in ipairs(routines) do
+        if other ~= r and other.name:lower() == r.name:lower() then
+          error("Not changed: there is a routine " .. other.name .. " already", 0)
+        end
+      end
+    end
+    if args.projects ~= nil then r.projects = project_list(args.projects) end
+    if args.prompt ~= nil then r.prompt = args.prompt end
+    if args.schedule ~= nil then r.schedule = args.schedule ~= "" and args.schedule or nil end
+    -- A routine without a schedule has nothing to pause.
+    if r.schedule == nil then r.paused = nil end
+    if args.tz ~= nil then r.tz = args.tz ~= "" and args.tz or nil end
+    if args.icon ~= nil then r.icon = args.icon ~= "" and args.icon or nil end
+    if args.color ~= nil then r.color = args.color ~= "" and args.color or nil end
+    local err = core.check(r)
+    if err then error("Not changed: " .. err, 0) end
+    if r.name ~= old then
+      -- The routine changes also when the record fails.
+      local ok, e = pcall(core.rename_run, o, old, r.name)
+      if not ok then io.stderr:write("rex-routines: ", tostring(e), "\n") end
+    end
+    return { name = r.name, next = core.next_run(o, r, os.time()) }
   end)
 end
 
@@ -340,12 +444,13 @@ function M.setup(opts)
     name        = "add_routine",
     title       = "Add Routine…",
     category    = "Routines",
-    description = "Add a routine: a name, its projects, a first prompt and, if you like, a schedule.",
+    description = "Add a routine: a name, its projects, a first prompt and, if you like, a schedule and an icon.",
     keywords    = "routine agent claude prompt new schedule cron",
     args        = { name = "string?", projects = "array?", prompt = "string?", schedule = "string?", tz = "string?",
                     agent = "string?", icon = "string?", color = "string?" },
     run         = function(ctx, args)
-      -- Each answer that the arguments leave out is asked. The schedule is asked only when something else was.
+      -- Each answer that the arguments leave out is asked. The schedule and the icon are asked only when something
+      -- else was.
       local asked = args.name == nil or args.projects == nil or args.prompt == nil
       local name = args.name or ask({ title = "New routine", placeholder = "Name, such as morning-triage" },
         function(v) return core.bad_name(v) and ("The name " .. core.bad_name(v)) end)
@@ -357,33 +462,8 @@ function M.setup(opts)
         local d = data()
         local old = core.find(d.routines or {}, name)
         if old then error("Not added: there is a routine " .. old.name .. " already", 0) end
-        local items, by_id = {}, {}
-        for i, p in ipairs(d.projects or {}) do
-          by_id["p" .. i] = p
-          table.insert(items, { id = "p" .. i, title = p.session, subtitle = p.folder, icon = "folder" })
-        end
-        table.insert(items, { id = "other", title = "Other Folder…", subtitle = "Type a folder and a session name",
-          icon = "plus" })
-        local chosen = { "other" }
-        if #items > 1 then
-          chosen = answered(rex.ui.pick{ title = "Projects of " .. name, placeholder = "Filter projects", items = items,
-            multiple = true, confirm = "Use these projects" })
-          if chosen == nil then return end
-        end
-        projects = {}
-        for _, id in ipairs(chosen) do
-          if id == "other" then
-            local folder = ask({ title = "Folder for " .. name, placeholder = "Such as ~/code/app" },
-              function(v) return v == "" and "A project needs a folder" or nil end)
-            if folder == nil then return end
-            local session = ask({ title = "Session for " .. folder, value = folder:gsub("/+$", ""):match("[^/]*$") },
-              function(v) return core.bad_session(v) and ("The session " .. core.bad_session(v)) end)
-            if session == nil then return end
-            table.insert(projects, { session = session, folder = folder })
-          else
-            table.insert(projects, by_id[id])
-          end
-        end
+        projects = choose_projects(name, d.projects or {})
+        if projects == nil then return end
         if #projects == 0 then error("Not added: a routine needs a project", 0) end
       end
 
@@ -397,8 +477,83 @@ function M.setup(opts)
         if schedule == nil then return end
       end
 
+      local icon = args.icon
+      if icon == nil and asked then
+        icon = choose_icon(name)
+        if icon == nil then return end
+      end
+
       return perform("add_routine", { name = name, projects = projects, prompt = prompt, schedule = schedule,
-        tz = args.tz, agent = args.agent, icon = args.icon, color = args.color }, add_local)
+        tz = args.tz, agent = args.agent, icon = icon, color = args.color }, add_local)
+    end,
+  }
+
+  rex.action{
+    name        = "edit_routine",
+    title       = "Edit Routine…",
+    category    = "Routines",
+    description = "Change the name, projects, first prompt, schedule, icon or color of a routine.",
+    keywords    = "routine change rename edit icon emoji color prompt projects schedule",
+    args        = { name = "string?", new_name = "string?", projects = "array?", prompt = "string?",
+                    schedule = "string?", tz = "string?", icon = "string?", color = "string?" },
+    run         = function(ctx, args)
+      local changes = { new_name = args.new_name, projects = args.projects, prompt = args.prompt,
+        schedule = args.schedule, tz = args.tz, icon = args.icon, color = args.color }
+      local name = args.name
+      -- What the arguments leave out is asked: the routine, then one field and its new value.
+      if name == nil or next(changes) == nil then
+        local d = data()
+        local routines = d.routines or {}
+        if name == nil then
+          if #routines == 0 then error("No routines yet. Add one with Add Routine…", 0) end
+          local items = {}
+          for _, r in ipairs(routines) do
+            table.insert(items, { id = r.name, icon = "clock", subtitle = core.describe(r) })
+          end
+          name = answered(rex.ui.pick{ title = "Edit routine", placeholder = "Filter routines", items = items })
+          if name == nil then return end
+        end
+        local r = core.find(routines, name)
+        if r == nil then error("No routine named " .. name, 0) end
+        name = r.name
+        if next(changes) == nil then
+          local where = {}
+          for _, p in ipairs(r.projects) do table.insert(where, p.session) end
+          local field = answered(rex.ui.pick{ title = "Edit " .. r.name, items = {
+            { id = "name", title = "Name", subtitle = r.name, icon = "tag" },
+            { id = "projects", title = "Projects", subtitle = table.concat(where, ", "), icon = "folder" },
+            { id = "prompt", title = "First Prompt", subtitle = r.prompt, icon = "document" },
+            { id = "schedule", title = "Schedule", icon = "clock",
+              subtitle = r.schedule and (core.words(r.schedule) or r.schedule) or "by hand only" },
+            { id = "icon", title = "Icon", subtitle = r.icon or "none", icon = "star" },
+            { id = "color", title = "Color", subtitle = r.color or "by place", icon = "gear" },
+          } })
+          if field == nil then return end
+          if field == "name" then
+            changes.new_name = ask({ title = "New name of " .. r.name, value = r.name }, function(v)
+              if core.bad_name(v) then return "The name " .. core.bad_name(v) end
+              local other = core.find(routines, v)
+              if other and other ~= r then return "There is a routine " .. other.name .. " already" end
+            end)
+          elseif field == "projects" then
+            changes.projects = choose_projects(r.name, d.projects or {}, r.projects)
+            if changes.projects and #changes.projects == 0 then error("Not changed: a routine needs a project", 0) end
+          elseif field == "prompt" then
+            changes.prompt = ask({ title = "First prompt of " .. r.name, value = r.prompt },
+              function(v) return v == "" and "A routine needs a prompt" or nil end)
+          elseif field == "schedule" then
+            changes.schedule = ask({ title = "Cron schedule of " .. r.name, value = r.schedule or "",
+              placeholder = SCHEDULE_HINT }, bad_schedule)
+          elseif field == "icon" then
+            changes.icon = choose_icon(r.name, r.icon)
+          else
+            changes.color = choose_color(r.name)
+          end
+          if next(changes) == nil then return end
+        end
+      end
+      changes.name = name
+      return perform("edit_routine", changes, edit_local)
     end,
   }
 

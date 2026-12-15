@@ -166,6 +166,18 @@ function M.forget_run(o, name)
   change_runs(o, function(runs) runs[name] = nil end)
 end
 
+-- Moves the record of a renamed routine to its new name, so that the view keeps its last start.
+function M.rename_run(o, old, new)
+  local f = io.open(o.state_dir .. "/runs.json", "r")
+  if f == nil then return end
+  f:close()
+  change_runs(o, function(runs)
+    local run = runs[old]
+    runs[old] = nil
+    runs[new] = run
+  end)
+end
+
 local KEYS = { name = true, prompt = true, projects = true, agent = true, schedule = true, tz = true, paused = true,
   icon = true, color = true }
 
@@ -178,6 +190,13 @@ function M.bad_name(text)
   if type(text) ~= "string" or text:match("^%s*$") then return "is empty" end
   if text:sub(1, 1) == "-" then return "cannot start with a dash" end
   if text:find("%c") then return "cannot hold control characters" end
+end
+
+-- An icon for the routines view. Returns nil, or what is wrong.
+function M.bad_icon(text)
+  if type(text) ~= "string" or text == "" or #text > 32 or text:find("%c") then
+    return "must be a short text, such as an emoji"
+  end
 end
 
 -- A session name. Run Routine uses * for all the projects of a routine.
@@ -219,9 +238,7 @@ function M.check(r)
     if c == nil then return what .. err end
   end
   if r.paused ~= nil and type(r.paused) ~= "boolean" then return what .. "paused must be true or false" end
-  if r.icon ~= nil and (type(r.icon) ~= "string" or r.icon == "" or #r.icon > 32 or r.icon:find("%c")) then
-    return what .. "the icon must be a short text, such as an emoji"
-  end
+  if r.icon ~= nil and M.bad_icon(r.icon) then return what .. "the icon " .. M.bad_icon(r.icon) end
   if r.color ~= nil then
     local known = false
     for _, c in ipairs(M.COLORS) do known = known or r.color == c end

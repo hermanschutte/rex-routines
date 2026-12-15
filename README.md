@@ -25,6 +25,15 @@ starts next:
 
 ## Install
 
+Give your coding agent this prompt, and it installs the plugin for you:
+
+```
+Install the Rex plugin rex-routines. Follow "Steps for agents" in
+https://github.com/hermanschutte/rex-routines/blob/main/README.md
+```
+
+Or install it yourself:
+
 1. Get the plugin:
 
    ```sh
@@ -50,9 +59,46 @@ starts next:
 
 To update, run `git -C ~/.config/rex/rex-routines pull`, then `rex config reload`.
 
+### Steps for agents
+
+Do these steps in order. When a step fails, stop and tell the user what failed. Change only what a step says: do
+not change other lines of the user's Rex config, and do not add, change or delete routines.
+
+1. Find the `rex` command with `command -v rex`. When there is none, use the first of these that exists:
+   `$REX_BIN_DIR/rex`; on macOS
+   `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`;
+   on Linux `~/.local/bin/rex`. When none exists, stop: the user must install [Rex](https://www.superlogical.com/rex)
+   first. Below, `rex` is the path that you found.
+2. Run `rex config check`. Its `path:` line is the user's config file, and the folder of that file is the config
+   folder. When the next line is `exists: no`, you make the file in step 4.
+3. Put the plugin in the folder `rex-routines` of the config folder:
+   - When that folder does not exist: `git clone https://github.com/hermanschutte/rex-routines "<config folder>/rex-routines"`.
+   - When it exists and `git -C "<config folder>/rex-routines" remote get-url origin` is this repository:
+     `git -C "<config folder>/rex-routines" pull --ff-only`.
+   - Otherwise, stop and ask the user.
+4. When the config file has no `require("rex-routines")`, ask the user which key starts Run Routine, and suggest
+   `shift+cmd+r` on a Mac. Then add this line at the end of the file, before a last `return` if the file has one.
+   Leave out `key = ...` when the user wants no key. When the file has the line, do not change it.
+
+   ```lua
+   require("rex-routines").setup{ key = "shift+cmd+r" }
+   ```
+
+5. Run `rex config check`. It must exit with status 0. When it does not, show its output to the user, and stop.
+6. Run `rex config reload`.
+7. Check the install: `rex actions` lists `run_routine`, `add_routine` and `edit_routine`, and
+   `rex do list_routines` prints JSON with a `routines` field.
+8. Check the programs that routines use, and tell the user about each one that is missing: `command -v claude`
+   (Claude Code, the default agent) and `command -v zdump` (for time zones).
+9. Tell the user that the actions are in the command palette under Routines, and that **Add Routine…** makes the
+   first routine. Point to [Your first routine](#your-first-routine).
+
+When the user wants the routines on another machine, follow [Use a routine machine](#use-a-routine-machine) and do
+these steps on both machines. To update an install, do steps 1, 2, 3, 5 and 6.
+
 ## Your first routine
 
-1. Open the command palette and choose **Add Routine…**. It asks four questions:
+1. Open the command palette and choose **Add Routine…**. It asks five questions:
 
    - **New routine**: a name, such as `morning-triage`. Each routine has a different name, in any case. The name
      is also the label of the tabs that the routine opens.
@@ -64,6 +110,8 @@ To update, run `git -C ~/.config/rex/rex-routines pull`, then `rex config reload
      pull requests`.
    - **Cron schedule of morning-triage**: when it starts on its own, such as `0 7 * * 1-5` for 07:00 on weekdays.
      Leave it empty to start the routine only when you choose it. See [Schedules](#schedules).
+   - **Icon of morning-triage**: the icon of the routine in the routines view. Pick an emoji from the list, or type
+     a word such as `tests` to find one. Choose **Other Icon…** to type your own emoji or short text, or **No Icon**.
 
 2. Choose **Run Routine…**, or press your key, and pick the routine. When it has more than one project, choose
    **All N projects** or one project. In each project's session, the routine opens a new tab and starts the agent
@@ -75,11 +123,12 @@ To change a routine later:
 
 | Action | What it does |
 | --- | --- |
+| **Edit Routine…** | Changes the name, the projects, the first prompt, the schedule, the icon or the color of a routine. Pick the routine, then what to change. Each item shows its current value. |
 | **Schedule Routine…** | Gives a routine a schedule, or changes it. An empty schedule removes it. |
 | **Pause or Resume Routine…** | Stops the schedule of a routine, or starts it again. You can still start the routine yourself. |
 | **Delete Routine…** | Removes a routine. The tabs it started keep running. |
 
-For anything else, such as a new prompt, an icon or a color, change the [routines file](#the-routines-file).
+To change the time zone or the agent of a routine, change the [routines file](#the-routines-file).
 
 ## The routines view
 
@@ -108,7 +157,8 @@ name. It is one of these:
 | `○ idle` | The agent waits for a prompt, or did not report a status. |
 
 A routine with more than one tab shows the status that needs you most. A routine with no open tab shows no
-status. When you rename a tab, the view does not find it.
+status. When you rename a tab, the view does not find it. When you give a routine a new name, the view finds only
+the tabs that the routine opens after that.
 
 At the bottom, the view shows key hints, and whether the scheduler runs on the view's server.
 
@@ -240,6 +290,7 @@ host, the iPhone and the iPad get the same actions and the same routines.
 | --- | --- | --- |
 | `run_routine` | `name`, `project` | Run Routine…: start a routine. `project` is the session of one project, or `*` for all. |
 | `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent`, `icon`, `color` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
+| `edit_routine` | `name`, `new_name`, `projects`, `prompt`, `schedule`, `tz`, `icon`, `color` | Edit Routine…: change the fields that the arguments give. Without one, it asks which field to change. An empty `schedule`, `tz`, `icon` or `color` removes it. |
 | `delete_routine` | `name` | Delete Routine…. The tabs it started keep running. |
 | `schedule_routine` | `name`, `schedule`, `tz` | Schedule Routine…: give a routine a schedule, or change it. An empty `schedule` removes it. |
 | `pause_routine` | `name`, `paused` | Pause or Resume Routine…: without `paused`, it changes the routine to the other state. |
@@ -250,7 +301,8 @@ An action asks only for what its arguments leave out, so scripts and agents can 
 
 ```sh
 rex do add_routine --args '{"name": "deps", "prompt": "/update-deps", "projects": ["~/code/app"], "schedule": "0 6 * * MON", "icon": "📦"}'
-rex do run_routine name=deps
+rex do edit_routine --args '{"name": "deps", "new_name": "update-deps", "color": "green"}'
+rex do run_routine name=update-deps
 rex do list_routines
 ```
 

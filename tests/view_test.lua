@@ -93,6 +93,11 @@ return function(t, repo)
     local none = { state_dir = sh({ "mktemp", "-d" }) .. "/none" }
     core.forget_run(none, "triage")
     t.eq(io.open(none.state_dir), nil, "no state folder: forget makes none")
+    core.rename_run(o, "deps", "update-deps")
+    t.eq(core.read_runs(dir).deps, nil, "a renamed routine has no record under its old name")
+    t.eq(core.read_runs(dir)["update-deps"].by, "schedule", "but under its new name")
+    core.rename_run(none, "deps", "update-deps")
+    t.eq(io.open(none.state_dir), nil, "no state folder: rename makes none")
   end)
 
   t.test("keys with Mac symbols", function()

@@ -120,6 +120,12 @@ if has "$out" '"schedule":"0 7 * * 1-5"' && has "$out" '07:00 Africa/Johannesbur
 refuse "a new schedule must parse" "Not changed: t1: cron schedule" M do schedule_routine --args '{"name":"t1","schedule":"7am"}'
 out=$(M do schedule_routine --args '{"name":"t1","schedule":""}')
 if has "$out" '"name":"t1"' && ! has "$out" '"schedule"' && ! grep -qF '0 7 * * 1-5' "$m/routines.json"; then ok "an empty schedule removes it"; else fail "unschedule: $out"; fi
+out=$(M do edit_routine --args '{"name":"t1","new_name":"t1b","icon":"🧪"}')
+if has "$out" '"name":"t1b"' && grep -qF '"t1b"' "$m/routines.json" && grep -qF '🧪' "$m/routines.json"; then
+  ok "edit renames t1 and gives it an icon"; else fail "edit: $out"; fi
+if grep -qF '"t1b"' "$ms/runs.json" && ! grep -qF '"t1"' "$ms/runs.json"; then ok "and moves its last start"; else fail "runs: $(cat "$ms/runs.json")"; fi
+check "rename t1b back to t1" M do edit_routine --args '{"name":"t1b","new_name":"t1"}'
+refuse "edit refuses a name that t2 has" "there is a routine t2 already" M do edit_routine --args '{"name":"t1","new_name":"T2"}'
 pid=$(cat "$ms/scheduler.pid")
 check "reload the config" M config reload
 if wait_for 10 sh -c "[ \"\$(cat '$ms/scheduler.pid')\" != '$pid' ] && ! kill -0 $pid 2>/dev/null"; then
@@ -196,6 +202,8 @@ if grep -qF '"t3"' "$ms/runs.json"; then ok "m records the start"; else fail "no
 refuse "an error on m reaches c" "No routine named nope" C do run_routine --args '{"name":"nope","project":"*"}'
 out=$(C do schedule_routine --args '{"name":"t3","schedule":"@daily","tz":"UTC"}')
 if has "$out" '00:00 UTC' && grep -qF '"@daily"' "$m/routines.json"; then ok "c schedules t3 on m"; else fail "c schedule: $out"; fi
+check "c edits t3 on m" C do edit_routine --args '{"name":"t3","icon":"🚀","prompt":"from c, edited"}'
+if grep -qF '🚀' "$m/routines.json" && grep -qF 'from c, edited' "$m/routines.json"; then ok "the edit is in the file of m"; else fail "c edit"; fi
 out=$(C do pause_routine --args '{"name":"t2","paused":false}')
 if has "$out" '"paused":false'; then ok "c resumes t2"; else fail "resume: $out"; fi
 check "c deletes t3" C do delete_routine --args '{"name":"t3"}'
