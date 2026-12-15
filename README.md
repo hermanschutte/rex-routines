@@ -90,6 +90,10 @@ are `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly`. Some examples:
 | `0 */4 * * *` | every 4 hours |
 | `0 9 1 * *` | 09:00 on the first day of each month |
 
+When the day of month or the day of week starts with `*`, a day must match both fields, so `0 7 */2 * *` starts on
+odd days. Otherwise a day must match one of them: `0 7 1 * MON` starts on the first of the month and on each Monday.
+This is how Vixie cron and cronie work.
+
 When daylight saving time starts, a time that does not exist that day is skipped. When it ends, a time that occurs
 twice starts the routine once.
 
@@ -115,10 +119,10 @@ Rex runs the command in the login environment of your shell, so it finds the pro
 
 ## The routines view
 
-**Show Routines** opens the tab Routines in the session `routines`, or goes to it when it is open. The view shows
-each routine with its schedule in words, its next start and its last start. When the newest tab of a routine has an
-agent that reports its status to Rex, the view also shows that status. Claude Code reports its status. The view
-draws again every 5 seconds.
+**Show Routines** opens the tab Routines in the session `routines`, or goes to it when it is open. After a config
+reload, it opens a new view in place of the old one. The view shows each routine with its schedule in words, its next
+start and its last start. When the tabs of a routine have an agent that reports its status to Rex, the view also
+shows that status. Claude Code reports its status. The view draws again every 5 seconds.
 
 ```
   Routines                                                    Tue 15 Dec 10:00
@@ -134,7 +138,7 @@ draws again every 5 seconds.
 ```
 
 The status is one of `● needs you` (with `permission`, `question` or `auth`), `✕ error`, `◐ working`, `✓ done` and
-`○ idle`. A routine with tabs in more than one project shows the status that needs you most. Give a routine an `icon`
+`○ idle`. A routine with more than one tab shows the status that needs you most. Give a routine an `icon`
 and a `color` in the routines file to find it fast. To open the view with a key, add this line after `setup{}`:
 
 ```lua
@@ -142,6 +146,7 @@ rex.bind("shift+cmd+o", "show_routines")
 ```
 
 Run Routine and the scheduler write the last start of each routine to `runs.json`, next to the scheduler log.
+Delete Routine removes the record.
 
 ## Use a routine machine
 

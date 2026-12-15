@@ -1,9 +1,9 @@
 -- The routines view. Show Routines runs it in a tab:
 --
---   rex do view.lua --args '{"file": ..., "state_dir": ..., "rex": ..., "tz": ..., "key": ...}'
+--   rex do view.lua --args '{"file": ..., "state_dir": ..., "rex": ..., "tz": ..., "key": ..., "loaded": ...}'
 --
--- Every 5 seconds it draws each routine with its schedule, its next and last start, and the status of the agent in
--- its newest tab. Agents report that status to Rex themselves (Claude Code does), and Rex keeps it for each terminal.
+-- Every 5 seconds it draws each routine with its schedule, its next and last start, and the status of the agents in
+-- its tabs. Agents report that status to Rex themselves (Claude Code does), and Rex keeps it for each terminal.
 
 -- The folder of this file. Standard Lua puts "@" before the path; Rex does not.
 local here = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.-)[^/]*$")
@@ -27,14 +27,15 @@ local function scheduler_runs()
   return r ~= nil and r.ok
 end
 
--- The status of each routine: of its newest tab (the tab has the routine's name) in the session of each project, the
--- one that matters most.
+-- The status of each routine: of the panes of its tabs (each tab has the routine's name) in the session of each
+-- project, the one that matters most. So an older agent that waits for you still shows after a newer start.
 local function statuses(routines)
   local sessions = {}
   for _, s in ipairs((rex.call("session.list") or {}).sessions or {}) do
     if type(s.label) == "string" then sessions[s.label:lower()] = s.session_id end
   end
-  -- The tabs of a session. A script sees them only after it attaches to the session, as the rex CLI does.
+  -- The tabs of a session. A script sees them only after it attaches to the session, as the rex CLI does. It
+  -- detaches after the statuses are read, so that it does not get the session's events while it waits.
   local views = {}
   local function windows(sid)
     if sid == nil then return {} end
@@ -48,26 +49,40 @@ local function statuses(routines)
   for _, r in ipairs(routines) do
     for _, p in ipairs(r.projects) do
       local sid = sessions[p.session:lower()]
-      local newest
       for _, w in ipairs(windows(sid)) do
-        -- Window IDs grow with time, so the largest is the newest.
-        if type(w.label) == "string" and w.label:lower() == r.name:lower() and w.focused_block_id
-          and (newest == nil or w.window_id > newest.window_id) then
-          newest = w
+        if type(w.label) == "string" and w.label:lower() == r.name:lower() then
+          for _, layer in ipairs(w.layers or {}) do
+            for _, b in ipairs(layer.blocks or {}) do
+              local st = rex.call("block.method", { session_id = sid, block_id = b.block_id, method = "program_status" })
+              for _, record in ipairs(st and st.records or {}) do out[r.name] = screen.worse(out[r.name], record) end
+            end
+          end
         end
-      end
-      if newest then
-        local st = rex.call("block.method",
-          { session_id = sid, block_id = newest.focused_block_id, method = "program_status" })
-        for _, record in ipairs(st and st.records or {}) do out[r.name] = screen.worse(out[r.name], record) end
       end
     end
   end
+  for sid in pairs(views) do rex.call("session.detach", { session_id = sid }) end
   return out
 end
 
+-- Tells Show Routines that this view runs, and for which config load.
+local function heartbeat()
+  local file = o.state_dir .. "/view.json"
+  local f = io.open(file .. ".tmp", "w")
+  if f == nil then return end
+  f:write(assert(rex.json.encode({ loaded = o.loaded, at = os.time() })), "\n")
+  f:close()
+  os.rename(file .. ".tmp", file)
+end
+
 local function draw()
-  if rex.call("server.status") == nil then rex.stop(0) end
+  if rex.call("server.status") == nil then
+    io.write("\27[?25h")
+    io.flush()
+    rex.stop(0)
+    return
+  end
+  heartbeat()
   local rows, cols = size()
   local ok, lines = pcall(function()
     local routines = core.read(o.file)
@@ -87,6 +102,7 @@ local function draw()
   io.flush()
 end
 
+rex.exec({ "sh", "-c", 'mkdir -p "$1" && chmod 700 "$1"', "sh", o.state_dir })
 -- The first frame comes after `rex do` writes that a timer runs, so it covers that line.
 rex.after(0.2, draw)
 rex.every(5, draw)

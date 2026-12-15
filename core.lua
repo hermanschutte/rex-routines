@@ -141,17 +141,29 @@ function M.read_runs(dir)
 end
 
 -- Records that a routine started now, by "hand" or by "schedule".
-function M.record_run(o, name, by)
-  sh('mkdir -p "$1" && chmod 700 "$1"', o.state_dir)
+local function change_runs(o, fn)
   local file = o.state_dir .. "/runs.json"
   locked(file .. ".lock", function()
     local runs = M.read_runs(o.state_dir)
-    runs[name] = { at = os.time(), by = by }
+    fn(runs)
     local f = assert(io.open(file .. ".tmp", "w"))
     f:write(assert(rex.json.encode(runs, { indent = true })), "\n")
     f:close()
     assert(os.rename(file .. ".tmp", file))
   end)
+end
+
+function M.record_run(o, name, by)
+  sh('mkdir -p "$1" && chmod 700 "$1"', o.state_dir)
+  change_runs(o, function(runs) runs[name] = { at = os.time(), by = by } end)
+end
+
+-- Removes the record of a deleted routine, so that a new routine with its name shows no last start.
+function M.forget_run(o, name)
+  local f = io.open(o.state_dir .. "/runs.json", "r")
+  if f == nil then return end
+  f:close()
+  change_runs(o, function(runs) runs[name] = nil end)
 end
 
 local KEYS = { name = true, prompt = true, projects = true, agent = true, schedule = true, tz = true, paused = true,
@@ -207,7 +219,7 @@ function M.check(r)
     if c == nil then return what .. err end
   end
   if r.paused ~= nil and type(r.paused) ~= "boolean" then return what .. "paused must be true or false" end
-  if r.icon ~= nil and (type(r.icon) ~= "string" or r.icon == "" or #r.icon > 16 or r.icon:find("%c")) then
+  if r.icon ~= nil and (type(r.icon) ~= "string" or r.icon == "" or #r.icon > 32 or r.icon:find("%c")) then
     return what .. "the icon must be a short text, such as an emoji"
   end
   if r.color ~= nil then
@@ -321,10 +333,14 @@ function M.words(expr)
   local s = cron.parse(expr)
   if s == nil or #members(s.month, 1, 12) ~= 12 then return nil end
   local minutes, hours = members(s.minute, 0, 59), members(s.hour, 0, 23)
+  -- Each day of the month, and each day of the week. Without a * field, a day matches either field (as cron.lua
+  -- does), so one full field means every day.
+  local all_dom, all_dow = #members(s.dom, 1, 31) == 31, #members(s.dow, 0, 6) == 7
+  if not (s.dom_star or s.dow_star) and (all_dom or all_dow) then all_dom, all_dow = true, true end
   if #minutes == 1 and #hours == 1 then
     local at = string.format("%02d:%02d", hours[1], minutes[1])
-    if s.dom_star and s.dow_star then return "daily " .. at end
-    if s.dom_star then
+    if all_dom and all_dow then return "daily " .. at end
+    if all_dom then
       local days = members(s.dow, 0, 6)
       local key = table.concat(days, ",")
       if key == "1,2,3,4,5" then return "weekdays " .. at end
@@ -335,10 +351,10 @@ function M.words(expr)
       return table.concat(names, ", ") .. " " .. at
     end
     local days = members(s.dom, 1, 31)
-    if s.dow_star and #days == 1 then return "monthly on day " .. days[1] .. " " .. at end
+    if all_dow and #days == 1 then return "monthly on day " .. days[1] .. " " .. at end
     return nil
   end
-  if not (s.dom_star and s.dow_star) then return nil end
+  if not (all_dom and all_dow) then return nil end
   if #hours == 24 then
     if #minutes == 60 then return "every minute" end
     local n = step(s.minute, 0, 60)

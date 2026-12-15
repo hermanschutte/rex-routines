@@ -53,8 +53,10 @@ return function(t)
     t.eq(nxt("0 0 13 * FRI", at(2026, 12, 11, 1, 0)), at(2026, 12, 13, 0, 0))
     t.eq(nxt("0 0 13 * *", at(2026, 12, 10, 1, 0)), at(2026, 12, 13, 0, 0), "day of month only")
     t.eq(nxt("0 0 * * FRI", at(2026, 12, 12, 1, 0)), at(2026, 12, 18, 0, 0), "weekday only")
-    -- As in Vixie cron and cronie, a field starting with * (here */2) counts as unrestricted: Fridays only.
-    t.eq(nxt("0 0 */2 * FRI", at(2026, 12, 11, 1, 0)), at(2026, 12, 18, 0, 0), "*/2 counts as *")
+    -- As in Vixie cron and cronie, a field starting with * (here */2) makes both fields count: odd-day Fridays.
+    t.eq(nxt("0 0 */2 * FRI", at(2026, 12, 11, 1, 0)), at(2026, 12, 25, 0, 0), "*/2 and FRI: odd-day Fridays")
+    t.eq(nxt("0 0 */2 * *", at(2026, 12, 11, 1, 0)), at(2026, 12, 13, 0, 0), "*/2 alone: odd days")
+    t.eq(nxt("0 0 * * */2", at(2026, 12, 13, 1, 0)), at(2026, 12, 15, 0, 0), "*/2 weekdays: Sun, Tue, Thu, Sat")
   end)
 
   t.test("shorthands", function()

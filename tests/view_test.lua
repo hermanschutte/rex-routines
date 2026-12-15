@@ -33,9 +33,13 @@ return function(t, repo)
     }
     for expr, words in pairs(want) do t.eq(core.words(expr), words, expr) end
     -- No words: the cron line shows as it is.
-    for _, expr in ipairs({ "*/7 * * * *", "0 7 1 1 *", "0 7 1 * 1", "0 7,19 * * *", "*/30 9-17 * * 1-5", "x" }) do
+    for _, expr in ipairs({ "*/7 * * * *", "0 7 1 1 *", "0 7 1 * 1", "0 7,19 * * *", "*/30 9-17 * * 1-5", "x",
+      "0 7 */2 * *" }) do
       t.eq(core.words(expr), nil, expr)
     end
+    -- The days follow cron: */2 is a step, and without a * field one full field means every day.
+    t.eq(core.words("0 7 * * */2"), "Sun, Tue, Thu, Sat 07:00")
+    t.eq(core.words("0 7 1-31 * 1-5"), "daily 07:00")
   end)
 
   t.test("spans round up to the minute", function()
@@ -63,7 +67,8 @@ return function(t, repo)
       return r
     end
     t.eq(core.check(routine { icon = "🧹", color = "cyan" }), nil)
-    for _, icon in ipairs({ "", "a\nb", string.rep("x", 17) }) do
+    t.eq(core.check(routine { icon = "👨‍👩‍👧‍👦" }), nil, "one emoji of 25 bytes")
+    for _, icon in ipairs({ "", "a\nb", string.rep("x", 33) }) do
       t.ok(core.check(routine { icon = icon }):find("the icon must be a short text", 1, true), icon)
     end
     t.ok(core.check(routine { icon = 5 }):find("the icon must be a short text", 1, true))
@@ -82,6 +87,12 @@ return function(t, repo)
     t.ok(math.abs(runs.triage.at - os.time()) < 5, "the time of the start")
     t.eq(sh({ "sh", "-c", 'ls -ld "$1" | cut -c1-10', "sh", dir }), "drwx------")
     t.eq(sh({ "sh", "-c", 'ls "$1"', "sh", dir }), "runs.json", "no lock or temporary file stays")
+    core.forget_run(o, "triage")
+    t.eq(core.read_runs(dir).triage, nil, "a deleted routine has no record")
+    t.eq(core.read_runs(dir).deps.by, "schedule", "the others stay")
+    local none = { state_dir = sh({ "mktemp", "-d" }) .. "/none" }
+    core.forget_run(none, "triage")
+    t.eq(io.open(none.state_dir), nil, "no state folder: forget makes none")
   end)
 
   t.test("keys with Mac symbols", function()
@@ -96,6 +107,9 @@ return function(t, repo)
     t.eq(screen.width("☕"), 2)
     t.eq(screen.width("⌘·▍"), 3, "symbols that are not emoji")
     t.eq(screen.width("👩‍💻"), 4, "two emoji and a joiner")
+    t.eq(screen.width("日次レビュー"), 12, "CJK")
+    t.eq(screen.width("⚙"), 1, "a text symbol")
+    t.eq(screen.width("⚙️"), 2, "the symbol with U+FE0F is an emoji")
   end)
 
   t.test("the status that matters most", function()
@@ -139,7 +153,7 @@ return function(t, repo)
     t.ok(text:find("● needs you · permission", 1, true))
     t.ok(text:find("*/30 9-17 * * 1-5 · next in 30m (today 10:30) · last Sun 13 Dec 10:00", 1, true),
       "a cron line without words")
-    t.ok(lines[#lines]:find("^   ⇧⌘R  run     ⌘⇧P  Routines… +● scheduler running $"), lines[#lines])
+    t.ok(lines[#lines]:find("^   ⇧⌘R  run     ⇧⌘P  Routines… +● scheduler running $"), lines[#lines])
     for _, line in ipairs(lines) do t.ok(screen.width(line) <= 80, "too wide: " .. line) end
   end)
 
@@ -147,7 +161,7 @@ return function(t, repo)
     local lines, text = render(data, 40)
     for _, line in ipairs(lines) do t.ok(screen.width(line) <= 40, "too wide: " .. line) end
     t.ok(text:find("▍    daily 07:00\n  ▍    next in 21h 0m (tomorrow 07:00)\n", 1, true), text)
-    t.eq(lines[#lines - 1], "   ⇧⌘R  run     ⌘⇧P  Routines…")
+    t.eq(lines[#lines - 1], "   ⇧⌘R  run     ⇧⌘P  Routines…")
     t.eq(lines[#lines], "   ● scheduler running ")
   end)
 
@@ -155,6 +169,21 @@ return function(t, repo)
     local _, text = render({ now = now, tz = "UTC", routines = {}, runs = {}, status = {} }, 80)
     t.ok(text:find("0 routines · 0 running\n", 1, true), text)
     t.ok(text:find("No routines yet. Add one with Add Routine…", 1, true))
-    t.ok(text:find("\n   ⌘⇧P  Routines… +○ no scheduler$"), text)
+    t.ok(text:find("\n   ⇧⌘P  Routines… +○ no scheduler$"), text)
+  end)
+
+  t.test("wide text and narrow panes", function()
+    local wide = { now = now, tz = "UTC", routines = {
+      { name = "日次レビュー", icon = "deploy", prompt = "x", projects = P, schedule = "0 7 * * *" } },
+      runs = {}, status = { ["日次レビュー"] = { state = "blocked", kind = "permission" } }, key = "shift+cmd+r" }
+    local lines = render(wide, 80)
+    local row
+    for i, line in ipairs(lines) do if line:find("日次レビュー", 1, true) then row = i end end
+    t.eq(screen.width(lines[row]), 78, "the badge ends at the right edge")
+    t.ok(lines[row]:find("^  ▍ deploy 日次レビュー"), lines[row])
+    t.ok(lines[row + 1]:find("^  ▍        daily 07:00"), "the details start under the name: " .. lines[row + 1])
+    for _, w in ipairs({ 30, 12 }) do
+      for _, line in ipairs((render(wide, w))) do t.ok(screen.width(line) <= w, w .. " columns, too wide: " .. line) end
+    end
   end)
 end

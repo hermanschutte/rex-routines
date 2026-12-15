@@ -61,4 +61,13 @@ return function(t, repo)
     t.ok(titles[2]:find('Cron schedule "bad"', 1, true), titles[2])
     t.eq(core.read(file)[1].schedule, nil)
   end)
+
+  t.test("add reads an empty icon and color as none", function()
+    local r, err = rex.invoke("add_routine", { name = "t8", prompt = "p", projects = { dir }, icon = "", color = "" })
+    t.eq(err, nil)
+    t.eq(r.added, "t8")
+    local saved = core.find(core.read(file), "t8")
+    t.eq(saved.icon, nil)
+    t.eq(saved.color, nil)
+  end)
 end

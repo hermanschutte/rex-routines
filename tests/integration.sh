@@ -175,6 +175,12 @@ if view_has "by hand only · last" && view_has "every minute · paused · last";
 if wait_for 10 view_has "needs you · permission"; then ok "it shows the status of the newest t1 tab"; else fail "status: $(M capture -s routines -w Routines 2>&1)"; fi
 check "show the routines again" M do show_routines
 if [ "$(routines_tabs)" = 1 ]; then ok "a second Show Routines adds no tab"; else fail "$(routines_tabs) Routines tabs"; fi
+routines_tab() { M window ls -s routines --json | tr -d ' \n' | grep -oE '"window_id":"[^"]*","label":"Routines"'; }
+before=$(routines_tab)
+check "reload the config for the view" M config reload
+check "show the routines after the reload" M do show_routines
+if [ "$(routines_tabs)" = 1 ] && [ "$(routines_tab)" != "$before" ] && wait_for 15 view_has "scheduler running"; then
+  ok "after a reload, Show Routines replaces the view"; else fail "after reload: $(routines_tabs) tabs; before $before, now $(routines_tab)"; fi
 
 echo "== host mode: c keeps nothing and runs everything on m"
 if [ ! -e "$tmp/c/xdg/rex-routines/scheduler.pid" ]; then ok "c runs no scheduler"; else fail "c started a scheduler"; fi
@@ -186,6 +192,7 @@ check "c runs t3 on m" C do run_routine --args '{"name":"t3"}'
 if wait_for 10 sh -c "'$rex' --autostart=false -S 'unix://$m/s.sock' capture -s delta | grep -qF -- '$m/a|from c'"; then
   ok "the tab opens on m"; else fail "delta: $(M ls 2>&1)"; fi
 if C ls --json | grep -qF '"delta"'; then fail "the tab opened on c"; else ok "and not on c"; fi
+if grep -qF '"t3"' "$ms/runs.json"; then ok "m records the start"; else fail "no run record of t3: $(cat "$ms/runs.json")"; fi
 refuse "an error on m reaches c" "No routine named nope" C do run_routine --args '{"name":"nope","project":"*"}'
 out=$(C do schedule_routine --args '{"name":"t3","schedule":"@daily","tz":"UTC"}')
 if has "$out" '00:00 UTC' && grep -qF '"@daily"' "$m/routines.json"; then ok "c schedules t3 on m"; else fail "c schedule: $out"; fi
@@ -195,6 +202,7 @@ check "c deletes t3" C do delete_routine --args '{"name":"t3"}'
 check "c shows the routines" C do show_routines
 if [ "$(routines_tabs)" = 1 ] && ! C ls --json | grep -qF '"routines"'; then ok "the view of m, not a new one on c"; else fail "c view: $(routines_tabs) tabs on m; c: $(C ls --json)"; fi
 if grep -qF '"t3"' "$m/routines.json"; then fail "t3 still in the file"; else ok "t3 is gone"; fi
+if grep -qF '"t3"' "$ms/runs.json"; then fail "the run record of t3 stays: $(cat "$ms/runs.json")"; else ok "and its run record"; fi
 
 echo "== the scheduler stops with its server"
 pid=$(cat "$ms/scheduler.pid")

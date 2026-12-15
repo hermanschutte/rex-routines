@@ -107,11 +107,11 @@ function M.parse(expr)
   }
 end
 
+-- As in Vixie cron and cronie: when either day field starts with *, a day must match both fields (so */2 in the
+-- day of month still means odd days). Otherwise a day matches when it matches either field.
 local function day_matches(s, t)
   local dom, dow = s.dom[t.day], s.dow[t.wday - 1]
-  if s.dom_star and s.dow_star then return true end
-  if s.dom_star then return dow end
-  if s.dow_star then return dom end
+  if s.dom_star or s.dow_star then return dom and dow end
   return dom or dow
 end
 

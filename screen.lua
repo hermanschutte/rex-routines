@@ -18,12 +18,14 @@ end
 
 local CHAR = "[%z\1-\127\192-\247][\128-\191]*"
 
--- Emoji below U+1F000 that terminals show in two columns (East Asian Width W), as ranges.
+-- Characters below U+1F000 that terminals show in two columns (East Asian Width W and F), as ranges: emoji, then
+-- Hangul, CJK and full-width forms.
 local WIDE = { 0x231A, 0x231B, 0x2329, 0x232A, 0x23E9, 0x23EC, 0x23F0, 0x23F0, 0x23F3, 0x23F3, 0x25FD, 0x25FE,
   0x2614, 0x2615, 0x2648, 0x2653, 0x267F, 0x267F, 0x2693, 0x2693, 0x26A1, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE,
   0x26C4, 0x26C5, 0x26CE, 0x26CE, 0x26D4, 0x26D4, 0x26EA, 0x26EA, 0x26F2, 0x26F3, 0x26F5, 0x26F5, 0x26FA, 0x26FA,
   0x26FD, 0x26FD, 0x2705, 0x2705, 0x270A, 0x270B, 0x2728, 0x2728, 0x274C, 0x274C, 0x274E, 0x274E, 0x2753, 0x2755,
-  0x2757, 0x2757, 0x2795, 0x2797, 0x27B0, 0x27B0, 0x27BF, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B50, 0x2B55, 0x2B55 }
+  0x2757, 0x2757, 0x2795, 0x2797, 0x27B0, 0x27B0, 0x27BF, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B50, 0x2B55, 0x2B55,
+  0x1100, 0x115F, 0x2E80, 0xA4CF, 0xAC00, 0xD7A3, 0xF900, 0xFAFF, 0xFE30, 0xFE4F, 0xFF00, 0xFF60, 0xFFE0, 0xFFE6 }
 
 local function wide(cp)
   if cp >= 0x1F000 then return true end
@@ -33,9 +35,10 @@ local function wide(cp)
   return false
 end
 
--- The columns that text takes in a terminal. Emoji take two, and joiners and variation selectors take none.
+-- The columns that text takes in a terminal. Emoji and CJK take two, and joiners and variation selectors take none,
+-- but U+FE0F makes the symbol before it an emoji of two columns (⚙️).
 function M.width(text)
-  local w = 0
+  local w, last = 0, 0
   for ch in text:gmatch(CHAR) do
     local b = ch:byte(1)
     local function more(i) return (ch:byte(i) or 0x80) % 0x40 end
@@ -43,12 +46,14 @@ function M.width(text)
     if b >= 0xF0 then cp = ((b % 0x08) * 0x40 + more(2)) * 0x1000 + more(3) * 0x40 + more(4)
     elseif b >= 0xE0 then cp = (b % 0x10) * 0x1000 + more(2) * 0x40 + more(3)
     elseif b >= 0xC0 then cp = (b % 0x20) * 0x40 + more(2) end
-    if cp == 0x200D or (cp >= 0xFE00 and cp <= 0xFE0F) then
+    if cp == 0xFE0F then
+      if last == 1 then w, last = w + 1, 2 end
+    elseif cp == 0x200D or (cp >= 0xFE00 and cp <= 0xFE0E) then
       w = w + 0
     elseif wide(cp) then
-      w = w + 2
+      w, last = w + 2, 2
     else
-      w = w + 1
+      w, last = w + 1, 1
     end
   end
   return w
@@ -57,12 +62,35 @@ end
 -- Text cut to w columns, with "…" when it is longer.
 local function cut(text, w)
   if M.width(text) <= w then return text end
+  if w < 1 then return "" end
   local out = ""
   for ch in text:gmatch(CHAR) do
     if M.width(out .. ch) > w - 1 then break end
     out = out .. ch
   end
   return out .. "…"
+end
+
+local CODE = "\27%[[%d;?]*%a"
+
+-- A line with color codes, cut to w columns, so that the terminal does not wrap it. The codes take no columns.
+local function clip(line, w)
+  if M.width((line:gsub(CODE, ""))) <= w then return line end
+  local out, plain, i = {}, "", 1
+  while i <= #line do
+    local code = line:match("^" .. CODE, i)
+    if code then
+      table.insert(out, code)
+      i = i + #code
+    else
+      local ch = line:match("^" .. CHAR, i) or line:sub(i, i)
+      plain = plain .. ch
+      if M.width(plain) > w then break end
+      table.insert(out, ch)
+      i = i + #ch
+    end
+  end
+  return table.concat(out) .. "\27[0m"
 end
 
 local RANK = { idle = 1, done = 2, working = 3, error = 4, blocked = 5 }
@@ -105,7 +133,7 @@ end
 --   tz         the time zone of schedules without their own (nil: the server's)
 --   routines   the routines
 --   runs       the last start of each routine, by name (core.read_runs)
---   status     the program status record of each routine's newest tab, by name
+--   status     of each routine, by name: the program status record of its tabs that matters most
 --   scheduler  true when a scheduler runs for these routines
 --   key        the key of Run Routine, or nil
 function M.lines(d, width)
@@ -151,13 +179,14 @@ function M.lines(d, width)
     local r = row.r
     local color = FG[r.color or core.COLORS[(i - 1) % #core.COLORS + 1]]
     local bar = paint(color, "▍")
-    local icon = r.icon or ""
+    local icon = cut(r.icon or "", 8)
+    local iw = math.max(2, M.width(icon))
     local btext, bcodes = badge(row.st)
     local bw = btext and M.width(btext) or 0
-    -- The bar, a space, two columns for the icon, a space, then the name.
-    local name = cut(r.name, inner - 5 - bw - 1)
-    local left = bar .. " " .. icon .. string.rep(" ", math.max(0, 2 - M.width(icon))) .. " " .. paint("1;" .. color, name)
-    local lw = 5 + M.width(name)
+    -- The bar, a space, the icon (at least two columns), a space, then the name.
+    local name = cut(r.name, inner - 3 - iw - bw - 1)
+    local left = bar .. " " .. icon .. string.rep(" ", iw - M.width(icon)) .. " " .. paint("1;" .. color, name)
+    local lw = 3 + iw + M.width(name)
     add("")
     if btext then pair(left, lw, paint(bcodes, btext), bw) else add(left) end
 
@@ -174,16 +203,17 @@ function M.lines(d, width)
       table.insert(parts, "not started yet")
     end
     -- The details under the name, wrapped at " · " to fit.
-    local room, line = inner - 5, ""
+    local indent = string.rep(" ", 2 + iw)
+    local room, line = inner - 3 - iw, ""
     for _, p in ipairs(parts) do
       if line ~= "" and M.width(line) + 3 + M.width(p) > room then
-        add(bar .. "    " .. paint("2", cut(line, room)))
+        add(bar .. indent .. paint("2", cut(line, room)))
         line = p
       else
         line = line == "" and p or (line .. " · " .. p)
       end
     end
-    add(bar .. "    " .. paint("2", cut(line, room)))
+    add(bar .. indent .. paint("2", cut(line, room)))
   end
 
   add("")
@@ -196,9 +226,10 @@ function M.lines(d, width)
     lw = lw + (lw > 0 and 4 or 0) + M.width(cap) + 1 + M.width(label)
   end
   if d.key then chip(M.keycap(d.key), "run") end
-  chip("⌘⇧P", "Routines…")
+  chip(M.keycap("shift+cmd+p"), "Routines…")
   local sched = d.scheduler and " ● scheduler running " or "○ no scheduler"
   pair(left, lw, paint(d.scheduler and DONE or "2", sched), M.width(sched))
+  for i, line in ipairs(lines) do lines[i] = clip(line, width) end
   return lines
 end
 

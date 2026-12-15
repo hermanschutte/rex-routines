@@ -98,24 +98,38 @@ local function run_local(o, args)
   return { session_id = session_id }
 end
 
--- Opens the routines view (view.lua) in the tab Routines of the session routines, or focuses that tab when it is
--- open already.
+-- Opens the routines view (view.lua) in the tab Routines of the session routines. When the view there runs and
+-- started with this config load, it focuses that tab. Otherwise it opens a new view and closes the old tabs, so that
+-- the view uses the current options and code.
 local function show_local(o)
   local session_id
   for _, x in ipairs((core.cli(o, nil, { "ls", "--json" }) or {}).sessions or {}) do
     if type(x.label) == "string" and x.label:lower() == "routines" then session_id = x.session_id end
   end
+  local old = {}
   if session_id then
     for _, w in ipairs((core.cli(o, nil, { "window", "ls", "-s", session_id, "--json" }) or {}).windows or {}) do
-      if w.label == "Routines" then
-        core.cli(o, nil, { "window", "focus", "-s", session_id, w.window_id })
-        return { session_id = session_id }
-      end
+      if type(w.label) == "string" and w.label:lower() == "routines" then table.insert(old, w.window_id) end
     end
   end
-  local args = assert(rex.json.encode({ file = o.file, state_dir = o.state_dir, rex = o.rex, tz = o.tz, key = o.key }))
-  return { session_id = core.open_tab(o, "routines", "Routines",
+  -- The view writes view.json each time it draws (every 5 seconds).
+  local f, beat = io.open(o.state_dir .. "/view.json", "r"), nil
+  if f then
+    local ok, data = pcall(rex.json.decode, f:read("*a"))
+    f:close()
+    beat = ok and type(data) == "table" and data or nil
+  end
+  if #old > 0 and beat and beat.loaded == o.loaded and type(beat.at) == "number" and os.time() - beat.at < 15 then
+    table.sort(old)
+    core.cli(o, nil, { "window", "focus", "-s", session_id, old[#old] })
+    return { session_id = session_id }
+  end
+  local args = assert(rex.json.encode({ file = o.file, state_dir = o.state_dir, rex = o.rex, tz = o.tz, key = o.key,
+    loaded = o.loaded }))
+  local result = { session_id = core.open_tab(o, "routines", "Routines",
     { o.rex, "--autostart=false", "do", here .. "view.lua", "--args", args }, true) }
+  for _, id in ipairs(old) do core.cli(o, nil, { "window", "close", "-s", session_id, id }) end
+  return result
 end
 
 local function add_local(o, args)
@@ -130,8 +144,8 @@ local function add_local(o, args)
     prompt = args.prompt,
     projects = projects,
     agent = args.agent,
-    icon = args.icon,
-    color = args.color,
+    icon = args.icon ~= "" and args.icon or nil,
+    color = args.color ~= "" and args.color or nil,
     schedule = args.schedule ~= "" and args.schedule or nil,
     tz = args.tz ~= "" and args.tz or nil,
   }
@@ -150,6 +164,9 @@ local function delete_local(o, args)
     local r, i = core.find(routines, args.name)
     if r == nil then error("No routine named " .. args.name, 0) end
     table.remove(routines, i)
+    -- A new routine with this name starts without a last start. The routine is gone also when this fails.
+    local ok, err = pcall(core.forget_run, o, r.name)
+    if not ok then io.stderr:write("rex-routines: ", tostring(err), "\n") end
     return { deleted = r.name }
   end)
 end
@@ -242,6 +259,8 @@ end
 function M.setup(opts)
   local o = core.options(opts)
   o.state_dir = core.state_dir -- not an option: each config load must find the scheduler that runs
+  -- Each config load has its own value, so that Show Routines replaces a view from an earlier load.
+  o.loaded = os.time() .. "-" .. math.random(1000000000)
   if o.tz ~= nil then assert(clock.get(o.tz)) end
 
   -- On a host, the questions are asked here and the action runs there with every answer. The Rex app names the
