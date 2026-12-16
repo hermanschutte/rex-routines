@@ -1,12 +1,13 @@
 #!/bin/sh
-# Integration test. It starts two Rex servers of its own, each with rex-routines in its config: "m" keeps the
-# routines and runs the scheduler, and "c" uses host = m, as a Mac uses an always-on machine. It checks the actions,
-# the scheduler and host mode through the rex CLI, and touches only a temporary folder and its own servers.
+# Integration test. It starts three Rex servers of its own, each with rex-routines in its config: "m" keeps the
+# routines and runs the scheduler, "c" uses host = m, as a Mac uses an always-on machine, and "h" uses hosts = { m },
+# so it keeps routines of its own too. It checks the actions, the scheduler, host mode and hosts mode through the rex
+# CLI, and touches only a temporary folder and its own servers.
 #
 #   tests/integration.sh [rex]
 #
-# It takes about three minutes, because it waits for a schedule that comes due each minute, and for a scheduler to
-# see that the config left rex-routines out.
+# It takes about four minutes, because it waits for schedules that come due each minute, and for a scheduler to see
+# that the config left rex-routines out.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,28 +37,30 @@ wait_for() { # seconds, command...: until the command succeeds
 
 M() { "$rex" --autostart=false -S "unix://$tmp/m/s.sock" "$@"; }
 C() { "$rex" --autostart=false -S "unix://$tmp/c/s.sock" "$@"; }
+H() { "$rex" --autostart=false -S "unix://$tmp/h/s.sock" "$@"; }
 schedulers() { ps -eo args | grep -F -- "$1/config/rex-routines/scheduler.lua" | grep -v grep | wc -l | tr -d ' '; }
 
-start_server() { # name, host (empty for none)
+start_server() { # name, host, hosts (empty for none)
   d=$tmp/$1
   mkdir -p "$d/config" "$d/a" "$d/b" "$d/c"
   ln -s "$repo" "$d/config/rex-routines"
   cat >"$d/config/init.lua" <<'EOF'
 local dir = os.getenv("RR_DIR")
-local host = os.getenv("RR_HOST")
+local host, hosts = os.getenv("RR_HOST"), os.getenv("RR_HOSTS") or ""
 -- The test leaves setup{} out, or turns the scheduler off, with these files.
 if io.open(dir .. "/no-setup") then return end
 require("rex-routines").setup{
   file = dir .. "/routines.json",
   rex = os.getenv("RR_REX"),
   host = host ~= "" and host or nil,
+  hosts = hosts ~= "" and { hosts } or nil,
   scheduler = io.open(dir .. "/no-scheduler") == nil,
   tz = "Africa/Johannesburg",
   agent = [[sh -c 'printf "%s|%s\n" "$PWD" "$1"; exec sleep 600' sh {prompt}]],
   projects = { { session = "gamma", folder = dir .. "/c" } },
 }
 EOF
-  RR_DIR=$d RR_REX=$rex RR_HOST=$2 REX_SERVER=unix://$d/s.sock XDG_STATE_HOME=$d/xdg \
+  RR_DIR=$d RR_REX=$rex RR_HOST=$2 RR_HOSTS=$3 REX_SERVER=unix://$d/s.sock XDG_STATE_HOME=$d/xdg \
     "$rex" server run --listen "unix://$d/s.sock" --state-dir "$d/server" --config "$d/config/init.lua" \
     --restore=false >"$d/server.log" 2>&1 &
   echo $! >"$d/server.pid"
@@ -65,7 +68,7 @@ EOF
 }
 
 cleanup() {
-  for s in m c; do
+  for s in m c h; do
     [ -f "$tmp/$s/server.pid" ] && kill "$(cat "$tmp/$s/server.pid")" 2>/dev/null || true
     pid=$(cat "$tmp/$s/xdg/rex-routines/scheduler.pid" 2>/dev/null || true)
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
@@ -75,10 +78,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-start_server m ""
-start_server c "unix://$tmp/m/s.sock"
+start_server m "" ""
+start_server c "unix://$tmp/m/s.sock" ""
+start_server h "" "unix://$tmp/m/s.sock"
 m=$tmp/m
 ms=$m/xdg/rex-routines
+h=$tmp/h
+hs=$h/xdg/rex-routines
+on_m=unix://$m/s.sock
 
 echo "== the actions on m"
 out=$(M do list_routines)
@@ -212,9 +219,75 @@ if [ "$(routines_tabs)" = 1 ] && ! C ls --json | grep -qF '"routines"'; then ok 
 if grep -qF '"t3"' "$m/routines.json"; then fail "t3 still in the file"; else ok "t3 is gone"; fi
 if grep -qF '"t3"' "$ms/runs.json"; then fail "the run record of t3 stays: $(cat "$ms/runs.json")"; else ok "and its run record"; fi
 
+echo "== hosts mode: h keeps its own routines, and reaches those of m"
+if [ "$(schedulers "$h")" = 1 ]; then ok "h runs its own scheduler"; else fail "$(schedulers "$h") schedulers on h"; fi
+check "add h1 on h" H do add_routine --args "{\"name\":\"h1\",\"prompt\":\"own\",\"projects\":[{\"session\":\"eta\",\"folder\":\"$h/a\"}]}"
+if grep -qF '"h1"' "$h/routines.json" && ! grep -qF '"h1"' "$m/routines.json"; then ok "without a host, it stays on h"; else fail "h1: $(cat "$h/routines.json")"; fi
+out=$(H do list_routines)
+if has "$out" '"name":"h1"' && has "$out" '"name":"t2"' && has "$out" '"host":"local"' && has "$out" "\"host\":\"$on_m\""; then
+  ok "h lists the routines of both"; else fail "h list: $out"; fi
+out=$(H do list_routines host=local)
+if has "$out" '"name":"h1"' && ! has "$out" '"name":"t2"'; then ok "or only its own"; else fail "h list local: $out"; fi
+check "h adds h2 on m, each minute" H do add_routine --args "{\"name\":\"h2\",\"prompt\":\"moves\",\"projects\":[{\"session\":\"theta\",\"folder\":\"$m/a\"}],\"schedule\":\"* * * * *\",\"icon\":\"🚀\",\"host\":\"$on_m\"}"
+if grep -qF '"h2"' "$m/routines.json" && ! grep -qF '"h2"' "$h/routines.json"; then ok "h2 is in the file of m"; else fail "h2 file"; fi
+check "h runs h2 by its name" H do run_routine --args '{"name":"h2","project":"*"}'
+if wait_for 10 sh -c "'$rex' --autostart=false -S '$on_m' capture -s theta | grep -qF -- '$m/a|moves'" && ! H ls --json | grep -qF '"theta"'; then
+  ok "its tab opens on m"; else fail "theta: $(M ls 2>&1)"; fi
+check "h runs h1 by its name" H do run_routine --args '{"name":"h1","project":"*"}'
+if wait_for 10 sh -c "'$rex' --autostart=false -S 'unix://$h/s.sock' capture -s eta | grep -qF -- '$h/a|own'" && ! M ls --json | grep -qF '"eta"'; then
+  ok "its tab opens on h"; else fail "eta: $(H ls 2>&1)"; fi
+refuse "an unknown host" "No host nope in the setup" H do run_routine --args '{"name":"h1","host":"nope"}'
+check "a routine h1 on m too" M do add_routine --args "{\"name\":\"h1\",\"prompt\":\"p\",\"projects\":[\"$m/a\"]}"
+refuse "a name on both needs a host" "h1 is on local and $on_m: give the host too" H do delete_routine --args '{"name":"h1"}'
+refuse "a move to a machine that has the name" "Not moved: there is a routine h1 on $on_m already" H do edit_routine --args "{\"name\":\"h1\",\"host\":\"local\",\"new_host\":\"$on_m\"}"
+if grep -qF '"h1"' "$h/routines.json"; then ok "which leaves h1 on h"; else fail "h1 is gone from h"; fi
+check "with the host, h deletes the h1 of m" H do delete_routine --args "{\"name\":\"h1\",\"host\":\"$on_m\"}"
+if grep -qF '"h1"' "$h/routines.json" && ! grep -qF '"h1"' "$m/routines.json"; then ok "and only that one"; else fail "h1 after the delete"; fi
+out=$(H do edit_routine --args "{\"name\":\"h2\",\"new_host\":\"local\",\"projects\":[{\"session\":\"theta\",\"folder\":\"$h/b\"}]}")
+if has "$out" '"host":"local"' && grep -qF '"h2"' "$h/routines.json" && ! grep -qF '"h2"' "$m/routines.json"; then
+  ok "h2 moves to h"; else fail "move: $out"; fi
+if has "$(tr -d ' \n' <"$h/routines.json")" '"schedule":"*****"' && grep -qF '🚀' "$h/routines.json" && ! has "$(cat "$h/routines.json")" '"next"'; then
+  ok "with its schedule and its icon"; else fail "moved h2: $(cat "$h/routines.json")"; fi
+if wait_for 100 grep -qF "started h2" "$hs/scheduler.log"; then ok "the scheduler of h starts it"; else fail "h2 on h: $(cat "$hs/scheduler.log")"; fi
+if wait_for 10 sh -c "'$rex' --autostart=false -S 'unix://$h/s.sock' capture -s theta | grep -qF -- '$h/b|moves'"; then
+  ok "in its new folder on h"; else fail "theta on h: $(H ls 2>&1)"; fi
+check "pause h2" H do pause_routine --args '{"name":"h2"}'
+check "move h2 back to m" H do edit_routine --args "{\"name\":\"h2\",\"new_host\":\"$on_m\"}"
+if has "$(M do list_routines)" '"next":"paused"' && ! grep -qF '"h2"' "$h/routines.json"; then ok "a paused routine stays paused"; else fail "h2 back on m: $(M do list_routines)"; fi
+check "h shows its own routines" H do show_routines host=local
+if H ls --json | grep -qF '"routines"'; then ok "in a view on h"; else fail "no view on h: $(H ls)"; fi
+check "h shows the routines of m" H do show_routines --args "{\"host\":\"$on_m\"}"
+if [ "$(routines_tabs)" = 1 ]; then ok "in the view of m"; else fail "$(routines_tabs) Routines tabs on m"; fi
+
+echo "== a host that connects and then hangs"
+cat >"$tmp/slow-rex" <<EOF
+#!/bin/sh
+case "\$*" in *"$on_m"*) exec sleep 60 ;; esac
+exec "$rex" "\$@"
+EOF
+chmod +x "$tmp/slow-rex"
+cat >"$tmp/slow.lua" <<EOF
+rex.action = (function(define) return function(a)
+  if a.name == "list_routines" then a.name = "list_slow" define(a) end
+end end)(rex.action)
+assert(loadfile("$repo/init.lua"))().setup{ file = "$h/routines.json", rex = "$tmp/slow-rex", hosts = { "$on_m" } }
+local r = assert(rex.invoke("list_slow"))
+return { own = r.routines[1].name, err = r.no_answer[1].err }
+EOF
+began=$(date +%s)
+out=$(H do "$tmp/slow.lua" 2>&1 || true)
+took=$(($(date +%s) - began))
+if has "$out" '"own":"h1"' && has "$out" "no answer in 10 seconds" && [ "$took" -lt 20 ]; then
+  ok "h still lists its own routines"; else fail "a slow m, after $took s: $out"; fi
+
 echo "== the scheduler stops with its server"
 pid=$(cat "$ms/scheduler.pid")
 kill "$(cat "$m/server.pid")"
 if wait_for 45 sh -c "! kill -0 $pid 2>/dev/null"; then ok "the scheduler stopped"; else fail "the scheduler still runs"; fi
+out=$(H do list_routines)
+if has "$out" '"name":"h1"' && has "$out" '"no_answer":[{'; then ok "without m, h lists its own routines and says that m gave no answer"; else fail "h without m: $out"; fi
+check "and h runs its own" H do run_routine --args '{"name":"h1","project":"*","host":"local"}'
+refuse "but not by the name alone, which m can have too" "h1 is on local, but it can be on $on_m too" H do delete_routine --args '{"name":"h1"}'
+refuse "a routine of m is not found, with the reason" "Not searched: $on_m" H do run_routine --args '{"name":"t2"}'
 
 [ "$failed" = 0 ] && echo "all passed" || { echo "some failed"; echo "--- m server log"; tail -20 "$m/server.log"; exit 1; }

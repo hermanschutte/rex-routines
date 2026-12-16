@@ -51,17 +51,20 @@ end
 
 -- Runs the rex CLI, on host (a label from `rex hosts` or an address) or on this machine's server for nil, and returns
 -- the JSON it prints, or nil when it prints nothing. It never starts a server: a routine must not start Rex again.
-function M.cli(o, host, argv)
+-- It fails after `limit` seconds, or after a minute.
+function M.cli(o, host, argv, limit)
+  limit = limit or 60
   local cmd = { o.rex, "--autostart=false" }
   if host then
     table.insert(cmd, "-S")
     table.insert(cmd, host)
   end
   for _, a in ipairs(argv) do table.insert(cmd, a) end
-  local r, err = rex.exec(cmd, { timeout = 60 })
+  local r, err = rex.exec(cmd, { timeout = limit })
   if r == nil then error("rex: " .. tostring(err), 0) end
   if not r.ok then
     local text = r.stderr ~= "" and r.stderr or r.stdout
+    if r.code == -1 and text == "" then text = "no answer in " .. limit .. " seconds" end
     error((host or "rex") .. ": " .. (text:gsub("^Error: ", ""):gsub("%s+$", "")), 0)
   end
   if r.stdout:match("^%s*$") then return nil end
