@@ -342,8 +342,8 @@ Without `host`:
 - `list_routines` returns the routines of every machine, each with its `host`. `no_answer` has the machines that did
   not answer.
 - `show_routines` asks which machine to show.
-- The other actions look for the routine by its name on every machine. When two machines have that name, the action
-  fails and tells you to give the host.
+- The other actions look for the routine by its name on every machine. When two machines have that name, or when a
+  machine does not answer, the action fails and tells you to give the host.
 
 `edit_routine` also takes `new_host`, which moves the routine. Without `projects`, it keeps the same sessions and
 folders:

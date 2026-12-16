@@ -390,7 +390,9 @@ function M.setup(opts)
   -- On a host, the questions are asked here and the action runs there with every answer. The Rex app names the
   -- servers it is connected to, so in the app the call goes over its open connection (rex.server). A request that
   -- names no servers, such as `rex do` in a terminal, uses the rex CLI, which opens a new connection each time.
-  -- Returns the result, or nil and an error.
+  -- Returns the result, or nil and an error. Rex stops an action after 30 seconds, so a host that is too slow must
+  -- fail before that. The reads of several hosts share the time, so that the list still shows the other machines.
+  local read_limit = math.max(1, math.min(10, math.floor(20 / math.max(1, #places - 1))))
   local function on_host(host, name, args)
     -- A host with hosts of its own must look only at its own routines.
     local sent = { host = "local" }
@@ -403,7 +405,8 @@ function M.setup(opts)
     end
     local text, err = rex.json.encode(sent)
     if text == nil then return nil, tostring(err) end
-    local ok, r = pcall(core.cli, o, host, { "do", name, "--args", text })
+    local limit = name == "list_routines" and read_limit or 20
+    local ok, r = pcall(core.cli, o, host, { "do", name, "--args", text }, limit)
     if not ok then return nil, tostring(r) end
     return r
   end
@@ -466,6 +469,11 @@ function M.setup(opts)
       if #found > 1 then
         error(args.name .. " is on " .. table.concat(where, " and ") .. ": give the host too", 0)
       end
+      -- The caller can mean the routine of that name on a machine that did not answer.
+      if #missing > 0 then
+        error(args.name .. " is on " .. where[1] .. ", but it can be on " .. table.concat(ids, " and ")
+          .. " too: give the host" .. errors, 0)
+      end
       return found[1][1], found[1][2], found[1][3]
     end
     local items, by_id = {}, {}
@@ -503,12 +511,34 @@ function M.setup(opts)
 
   -- Moves a routine to another place, with the changes of Edit Routine. It is added there before it is deleted here,
   -- and a delete that fails undoes nothing: it can have worked with only its answer lost. So no failure loses it.
-  local function move(r, from, to, changes)
+  local function move(name, from, to, changes)
+    -- Read it again, because it can have changed while the questions were open.
+    local r = core.find(data(from).routines or {}, name)
+    if r == nil then error("Not moved: " .. name .. " is no longer on " .. from.title, 0) end
     local old = r.name
     r.next = nil
     change_fields(r, changes)
-    local added = perform(to, "add_routine", r, add_local)
-    local _, err = attempt(from, "delete_routine", { name = old }, delete_local)
+    local function on_target()
+      local d, err = attempt(to, "list_routines", {}, list_local)
+      return d and core.find(d.routines or {}, r.name), err
+    end
+    local there, err = on_target()
+    if err then error("Not moved: " .. err, 0) end
+    if there then error("Not moved: there is a routine " .. there.name .. " on " .. to.title .. " already", 0) end
+    local added
+    added, err = attempt(to, "add_routine", r, add_local)
+    if err then
+      -- The add can have worked with only its answer lost.
+      local lost
+      added, lost = on_target()
+      if lost then
+        error(old .. " is still on " .. from.title .. ", but it can be on " .. to.title .. " now too. Look there first: "
+          .. err, 0)
+      end
+      if added == nil then error("Not moved: " .. err, 0) end
+    end
+    local _
+    _, err = attempt(from, "delete_routine", { name = old }, delete_local)
     if err then
       error(r.name .. " is on " .. to.title .. " now, but the old one can still be on " .. from.title
         .. ". Delete it there: " .. err, 0)
@@ -688,7 +718,7 @@ function M.setup(opts)
           end
           if next(changes) == nil then return end
         end
-        if to ~= nil and to ~= place then return move(r, place, to, changes) end
+        if to ~= nil and to ~= place then return move(r.name, place, to, changes) end
         if next(changes) == nil then return { name = r.name, host = place.id, next = r.next } end
       end
       changes.name = name

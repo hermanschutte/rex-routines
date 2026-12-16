@@ -282,6 +282,56 @@ return function(t, repo)
     invoke("delete_routine", { name = "b1", host = "local" })
   end)
 
+  t.test("a move takes the routine as it is after the questions", function()
+    local titles = {}
+    local pick, answers = rex.ui.pick, { "local/h2", "host", "box", { "p1" } }
+    rex.ui.pick = function(q)
+      table.insert(titles, q.title)
+      -- Another window changes the routine while the last question is open.
+      if #titles == 4 then invoke("edit_routine", { name = "h2", host = "local", prompt = "newer" }) end
+      return table.remove(answers, 1)
+    end
+    local _, err = invoke("edit_routine")
+    rex.ui.pick = pick
+    t.eq(err, nil)
+    t.eq(there.h2.prompt, "newer")
+    t.eq(there.h2.projects[1].folder, "/box/alpha")
+    answers, titles = { "box/h2", "host", "local", { "p1" } }, {}
+    rex.ui.pick = function(q)
+      table.insert(titles, q.title)
+      if #titles == 4 then there.h2 = nil end
+      return table.remove(answers, 1)
+    end
+    local _, gone = invoke("edit_routine")
+    rex.ui.pick = pick
+    t.ok(tostring(gone):find("Not moved: h2 is no longer on box", 1, true), tostring(gone))
+    t.eq(core.find(core.read(here), "h2"), nil, "a deleted routine does not come back")
+    invoke("add_routine", { name = "h2", prompt = "p", projects = { dir }, schedule = "0 7 * * *", paused = true })
+  end)
+
+  t.test("a move whose add loses its answer", function()
+    local call, how = box.call, { adds = true }
+    box.call = function(method, q)
+      if q.action ~= "add_routine" then return call(method, q) end
+      if how.adds then call(method, q) end
+      box.down = how.down
+      return nil, "timed out"
+    end
+    local r, err = invoke("edit_routine", { name = "h2", new_host = "box" })
+    t.eq(err, nil, "box has it, so the move goes on")
+    t.eq(r.host, "box")
+    t.eq(core.find(core.read(here), "h2"), nil)
+    invoke("edit_routine", { name = "h2", new_host = "local" })
+    how.adds = false
+    local _, failed = invoke("edit_routine", { name = "h2", new_host = "box" })
+    t.ok(tostring(failed):find("Not moved: box: timed out", 1, true), tostring(failed))
+    how.down = "no connection"
+    local _, unknown = invoke("edit_routine", { name = "h2", new_host = "box" })
+    box.call, box.down = call, nil
+    t.ok(tostring(unknown):find("h2 is still on This Machine, but it can be on box now too", 1, true), tostring(unknown))
+    t.ok(core.find(core.read(here), "h2"), "it stays here")
+  end)
+
   t.test("a host that does not answer leaves the routines here", function()
     box.down = "no connection"
     local titles, restore, questions = answer({ "local/h2" })
@@ -289,7 +339,11 @@ return function(t, repo)
     restore()
     local _, none = invoke("run_routine", { name = "b1" })
     local all = invoke("list_routines")
+    local _, unsure = invoke("delete_routine", { name = "h2" })
+    local sure = invoke("schedule_routine", { name = "h2", host = "local", schedule = "0 6 * * *" })
     box.down = nil
+    t.ok(tostring(unsure):find("h2 is on local, but it can be on box too: give the host", 1, true), tostring(unsure))
+    t.eq(sure.schedule, "0 6 * * *", "with the host, it works")
     t.eq(err, nil)
     t.eq(titles[1], "Pause or resume routine (no answer from box)")
     t.eq(questions[1].items[1].detail, "Resume · This Machine")

@@ -239,7 +239,7 @@ if wait_for 10 sh -c "'$rex' --autostart=false -S 'unix://$h/s.sock' capture -s 
 refuse "an unknown host" "No host nope in the setup" H do run_routine --args '{"name":"h1","host":"nope"}'
 check "a routine h1 on m too" M do add_routine --args "{\"name\":\"h1\",\"prompt\":\"p\",\"projects\":[\"$m/a\"]}"
 refuse "a name on both needs a host" "h1 is on local and $on_m: give the host too" H do delete_routine --args '{"name":"h1"}'
-refuse "a move to a machine that has the name" "there is a routine h1 already" H do edit_routine --args "{\"name\":\"h1\",\"host\":\"local\",\"new_host\":\"$on_m\"}"
+refuse "a move to a machine that has the name" "Not moved: there is a routine h1 on $on_m already" H do edit_routine --args "{\"name\":\"h1\",\"host\":\"local\",\"new_host\":\"$on_m\"}"
 if grep -qF '"h1"' "$h/routines.json"; then ok "which leaves h1 on h"; else fail "h1 is gone from h"; fi
 check "with the host, h deletes the h1 of m" H do delete_routine --args "{\"name\":\"h1\",\"host\":\"$on_m\"}"
 if grep -qF '"h1"' "$h/routines.json" && ! grep -qF '"h1"' "$m/routines.json"; then ok "and only that one"; else fail "h1 after the delete"; fi
@@ -259,13 +259,35 @@ if H ls --json | grep -qF '"routines"'; then ok "in a view on h"; else fail "no 
 check "h shows the routines of m" H do show_routines --args "{\"host\":\"$on_m\"}"
 if [ "$(routines_tabs)" = 1 ]; then ok "in the view of m"; else fail "$(routines_tabs) Routines tabs on m"; fi
 
+echo "== a host that connects and then hangs"
+cat >"$tmp/slow-rex" <<EOF
+#!/bin/sh
+case "\$*" in *"$on_m"*) exec sleep 60 ;; esac
+exec "$rex" "\$@"
+EOF
+chmod +x "$tmp/slow-rex"
+cat >"$tmp/slow.lua" <<EOF
+rex.action = (function(define) return function(a)
+  if a.name == "list_routines" then a.name = "list_slow" define(a) end
+end end)(rex.action)
+assert(loadfile("$repo/init.lua"))().setup{ file = "$h/routines.json", rex = "$tmp/slow-rex", hosts = { "$on_m" } }
+local r = assert(rex.invoke("list_slow"))
+return { own = r.routines[1].name, err = r.no_answer[1].err }
+EOF
+began=$(date +%s)
+out=$(H do "$tmp/slow.lua" 2>&1 || true)
+took=$(($(date +%s) - began))
+if has "$out" '"own":"h1"' && has "$out" "no answer in 10 seconds" && [ "$took" -lt 20 ]; then
+  ok "h still lists its own routines"; else fail "a slow m, after $took s: $out"; fi
+
 echo "== the scheduler stops with its server"
 pid=$(cat "$ms/scheduler.pid")
 kill "$(cat "$m/server.pid")"
 if wait_for 45 sh -c "! kill -0 $pid 2>/dev/null"; then ok "the scheduler stopped"; else fail "the scheduler still runs"; fi
 out=$(H do list_routines)
 if has "$out" '"name":"h1"' && has "$out" '"no_answer":[{'; then ok "without m, h lists its own routines and says that m gave no answer"; else fail "h without m: $out"; fi
-check "and h runs its own" H do run_routine --args '{"name":"h1","project":"*"}'
+check "and h runs its own" H do run_routine --args '{"name":"h1","project":"*","host":"local"}'
+refuse "but not by the name alone, which m can have too" "h1 is on local, but it can be on $on_m too" H do delete_routine --args '{"name":"h1"}'
 refuse "a routine of m is not found, with the reason" "Not searched: $on_m" H do run_routine --args '{"name":"t2"}'
 
 [ "$failed" = 0 ] && echo "all passed" || { echo "some failed"; echo "--- m server log"; tail -20 "$m/server.log"; exit 1; }
