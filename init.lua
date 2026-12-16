@@ -219,6 +219,8 @@ local function add_local(o, args)
     schedule = args.schedule ~= "" and args.schedule or nil,
     tz = args.tz ~= "" and args.tz or nil,
   }
+  -- A routine without a schedule has nothing to pause.
+  if r.schedule ~= nil and args.paused then r.paused = true end
   local err = core.check(r)
   if err then error("Not added: " .. err, 0) end
   return core.change(o.file, function(routines)
@@ -243,27 +245,29 @@ end
 
 -- Changes the fields of a routine that the arguments give. An empty text removes a schedule, a time zone, an icon or
 -- a color.
+local function change_fields(r, args)
+  if args.new_name ~= nil then r.name = trim(args.new_name) end
+  if args.projects ~= nil then r.projects = project_list(args.projects) end
+  if args.prompt ~= nil then r.prompt = args.prompt end
+  if args.schedule ~= nil then r.schedule = args.schedule ~= "" and args.schedule or nil end
+  -- A routine without a schedule has nothing to pause.
+  if r.schedule == nil then r.paused = nil end
+  if args.tz ~= nil then r.tz = args.tz ~= "" and args.tz or nil end
+  if args.icon ~= nil then r.icon = args.icon ~= "" and args.icon or nil end
+  if args.color ~= nil then r.color = args.color ~= "" and args.color or nil end
+end
+
 local function edit_local(o, args)
   return core.change(o.file, function(routines)
     local r = core.find(checked(o, routines), args.name)
     if r == nil then error("No routine named " .. args.name, 0) end
     local old = r.name
-    if args.new_name ~= nil then
-      r.name = trim(args.new_name)
-      for _, other in ipairs(routines) do
-        if other ~= r and other.name:lower() == r.name:lower() then
-          error("Not changed: there is a routine " .. other.name .. " already", 0)
-        end
+    change_fields(r, args)
+    for _, other in ipairs(routines) do
+      if other ~= r and other.name:lower() == r.name:lower() then
+        error("Not changed: there is a routine " .. other.name .. " already", 0)
       end
     end
-    if args.projects ~= nil then r.projects = project_list(args.projects) end
-    if args.prompt ~= nil then r.prompt = args.prompt end
-    if args.schedule ~= nil then r.schedule = args.schedule ~= "" and args.schedule or nil end
-    -- A routine without a schedule has nothing to pause.
-    if r.schedule == nil then r.paused = nil end
-    if args.tz ~= nil then r.tz = args.tz ~= "" and args.tz or nil end
-    if args.icon ~= nil then r.icon = args.icon ~= "" and args.icon or nil end
-    if args.color ~= nil then r.color = args.color ~= "" and args.color or nil end
     local err = core.check(r)
     if err then error("Not changed: " .. err, 0) end
     if r.name ~= old then
@@ -358,6 +362,7 @@ end
 --   projects   a list of { session = ..., folder = ... } for Add Routine, or a function that returns one
 --   key        a shortcut for Run Routine, such as "shift+cmd+r" (none)
 --   host       a label from `rex hosts`: keep the routines on that host and start them there
+--   hosts      a list of labels from `rex hosts`: keep routines here and on those hosts; each runs its own
 --   scheduler  false: no schedules on this server
 --   rex        the rex CLI (found where Rex installs it)
 function M.setup(opts)
@@ -367,37 +372,154 @@ function M.setup(opts)
   o.loaded = os.time() .. "-" .. math.random(1000000000)
   if o.tz ~= nil then assert(clock.get(o.tz)) end
 
+  -- The machines that keep routines: this one and each of `hosts`, or with `host` only that host. `id` is the `host`
+  -- argument of the actions, and "local" is always the first one.
+  if o.host ~= nil and o.hosts ~= nil then error("rex-routines: use host or hosts, not both", 0) end
+  local places = { { id = o.host or "local", title = o.host or "This Machine", host = o.host } }
+  for _, h in ipairs(o.hosts or {}) do table.insert(places, { id = h, title = h, host = h }) end
+  local function place_of(id)
+    if id == nil or id == "local" then return places[1] end
+    local ids = {}
+    for _, p in ipairs(places) do
+      if p.id:lower() == id:lower() then return p end
+      table.insert(ids, p.id)
+    end
+    error("No host " .. id .. " in the setup of rex-routines. It has " .. table.concat(ids, ", "), 0)
+  end
+
   -- On a host, the questions are asked here and the action runs there with every answer. The Rex app names the
   -- servers it is connected to, so in the app the call goes over its open connection (rex.server). A request that
   -- names no servers, such as `rex do` in a terminal, uses the rex CLI, which opens a new connection each time.
-  local function on_host(name, args)
-    local listed, server = pcall(rex.server, o.host)
+  -- Returns the result, or nil and an error.
+  local function on_host(host, name, args)
+    -- A host with hosts of its own must look only at its own routines.
+    local sent = { host = "local" }
+    for k, v in pairs(args) do sent[k] = v end
+    local listed, server = pcall(rex.server, host)
     if listed then
-      local r, err = server.call("client.action", { action = name, args = args })
-      if r == nil then error(o.host .. ": " .. tostring(err), 0) end
+      local r, err = server.call("client.action", { action = name, args = sent })
+      if r == nil then return nil, host .. ": " .. tostring(err) end
       return r.result
     end
-    local argv = { "do", name }
-    if args ~= nil then
-      local text, err = rex.json.encode(args)
-      if text == nil then error(err, 0) end
-      table.insert(argv, "--args")
-      table.insert(argv, text)
+    local text, err = rex.json.encode(sent)
+    if text == nil then return nil, tostring(err) end
+    local ok, r = pcall(core.cli, o, host, { "do", name, "--args", text })
+    if not ok then return nil, tostring(r) end
+    return r
+  end
+  -- Runs an action on a place: fn here, or the action `name` on a host. Returns the result, or nil and an error.
+  local function attempt(place, name, args, fn)
+    if place.host then return on_host(place.host, name, args) end
+    local ok, r = pcall(fn, o, args)
+    if not ok then return nil, tostring(r) end
+    return r
+  end
+  local function perform(place, name, args, fn)
+    local r, err = attempt(place, name, args, fn)
+    if err then error(err, 0) end
+    return r
+  end
+  local function data(place)
+    return perform(place, "list_routines", {}, list_local) or {}
+  end
+  -- The data of every place, or only of the place `id`, as a list of { place, data }. With several places, a host
+  -- that does not answer is left out, so that the others work without it: `missing` then has its ID and the error.
+  local function read_places(id)
+    if id ~= nil or #places == 1 then
+      local place = place_of(id)
+      return { { place = place, data = data(place) } }, {}
     end
-    return core.cli(o, o.host, argv)
+    local list, missing = {}, {}
+    for _, p in ipairs(places) do
+      local d, err = attempt(p, "list_routines", {}, list_local)
+      if err and p.host == nil then error(err, 0) end
+      if err then table.insert(missing, { id = p.id, err = err })
+      else table.insert(list, { place = p, data = d or {} }) end
+    end
+    return list, missing
   end
-  local function data()
-    if o.host then return on_host("list_routines") or {} end
-    return list_local(o)
+
+  -- The place of the routine that the arguments name, or nil when every place must be searched for it.
+  local function named_place(args)
+    if args.name ~= nil and (args.host ~= nil or #places == 1) then return place_of(args.host) end
   end
-  local function perform(name, args, fn)
-    if o.host then return on_host(name, args) end
-    return fn(o, args)
+  -- The routine that the arguments name, or else a pick of the routines. q has the title of the pick, the error when
+  -- there is nothing to pick, and item(r), which returns the subtitle and detail of a routine or nil to leave it out.
+  -- Returns the routine, its place and the data of that place, or nil after a cancel.
+  local function choose_routine(args, q)
+    local list, missing = read_places(args.host)
+    local errors, ids = "", {}
+    for _, m in ipairs(missing) do
+      errors = errors .. ". Not searched: " .. m.err
+      table.insert(ids, m.id)
+    end
+    if args.name ~= nil then
+      local found, where = {}, {}
+      for _, e in ipairs(list) do
+        local r = core.find(e.data.routines or {}, args.name)
+        if r then
+          table.insert(found, { r, e.place, e.data })
+          table.insert(where, e.place.id)
+        end
+      end
+      if #found == 0 then error("No routine named " .. args.name .. errors, 0) end
+      if #found > 1 then
+        error(args.name .. " is on " .. table.concat(where, " and ") .. ": give the host too", 0)
+      end
+      return found[1][1], found[1][2], found[1][3]
+    end
+    local items, by_id = {}, {}
+    for _, e in ipairs(list) do
+      for _, r in ipairs(e.data.routines or {}) do
+        local subtitle, detail = q.item(r)
+        if subtitle then
+          -- Two places can have a routine of the same name.
+          local id = r.name
+          if #places > 1 then
+            id = e.place.id .. "/" .. r.name
+            detail = (detail and (detail .. " · ") or "") .. e.place.title
+          end
+          by_id[id] = { r, e.place, e.data }
+          table.insert(items, { id = id, title = r.name, icon = "clock", subtitle = subtitle, detail = detail })
+        end
+      end
+    end
+    if #items == 0 then error(q.empty .. errors, 0) end
+    local title = q.title .. (#ids > 0 and (" (no answer from " .. table.concat(ids, ", ") .. ")") or "")
+    local id = answered(rex.ui.pick{ title = title, placeholder = "Filter routines", items = items })
+    if id == nil then return nil end
+    return by_id[id][1], by_id[id][2], by_id[id][3]
   end
+  -- Asks for a place. Returns it, or nil after a cancel.
+  local function choose_place(title, current)
+    local items = {}
+    for _, p in ipairs(places) do
+      table.insert(items, { id = p.id, title = p.title, icon = p.host and "server" or "terminal",
+        subtitle = p == current and "It runs here now" or nil })
+    end
+    local id = answered(rex.ui.pick{ title = title, items = items })
+    return id and place_of(id)
+  end
+
+  -- Moves a routine to another place, with the changes of Edit Routine. It is added there before it is deleted here,
+  -- and a delete that fails undoes nothing: it can have worked with only its answer lost. So no failure loses it.
+  local function move(r, from, to, changes)
+    local old = r.name
+    r.next = nil
+    change_fields(r, changes)
+    local added = perform(to, "add_routine", r, add_local)
+    local _, err = attempt(from, "delete_routine", { name = old }, delete_local)
+    if err then
+      error(r.name .. " is on " .. to.title .. " now, but the old one can still be on " .. from.title
+        .. ". Delete it there: " .. err, 0)
+    end
+    return { name = r.name, host = to.id, next = added and added.next }
+  end
+
   -- Shows a session after a key or the palette. The app shows a session only when it is on the server of the
   -- action's session. A CLI client cannot show one, and `rex do` then fails.
-  local function select(ctx, result)
-    if o.host == nil and (ctx.origin == "key" or ctx.origin == "palette") and ctx.server == nil
+  local function select(ctx, place, result)
+    if place.host == nil and (ctx.origin == "key" or ctx.origin == "palette") and ctx.server == nil
       and result and result.session_id then
       rex.client.queue("session.select", { session_id = result.session_id })
     end
@@ -410,22 +532,15 @@ function M.setup(opts)
     category    = "Routines",
     description = "Start a routine: its agent with its first prompt, in a tab in the session of each of its projects.",
     keywords    = "routine agent claude prompt start",
-    args        = { name = "string?", project = "string?" },
+    args        = { name = "string?", project = "string?", host = "string?" },
     run         = function(ctx, args)
-      local name, project = args.name, args.project
-      if name == nil or project == nil then
-        local routines = data().routines or {}
-        if name == nil then
-          if #routines == 0 then error("No routines yet. Add one with Add Routine…", 0) end
-          local items = {}
-          for _, r in ipairs(routines) do
-            table.insert(items, { id = r.name, icon = "clock", subtitle = core.describe(r) })
-          end
-          name = answered(rex.ui.pick{ title = "Run routine", placeholder = "Filter routines", items = items })
-          if name == nil then return end
-        end
-        local r = core.find(routines, name)
-        if r == nil then error("No routine named " .. name, 0) end
+      local name, project, place = args.name, args.project, named_place(args)
+      if place == nil or project == nil then
+        local r
+        r, place = choose_routine(args, { title = "Run routine", empty = "No routines yet. Add one with Add Routine…",
+          item = core.describe })
+        if r == nil then return end
+        name = r.name
         -- One project, or "*" for all of them. Ask only when the routine has several.
         if project == nil and #r.projects > 1 then
           local items = { { id = "*", title = "All " .. #r.projects .. " projects", icon = "star" } }
@@ -436,7 +551,7 @@ function M.setup(opts)
           if project == nil then return end
         end
       end
-      return select(ctx, perform("run_routine", { name = name, project = project or "*" }, run_local))
+      return select(ctx, place, perform(place, "run_routine", { name = name, project = project or "*" }, run_local))
     end,
   }
 
@@ -445,13 +560,19 @@ function M.setup(opts)
     title       = "Add Routine…",
     category    = "Routines",
     description = "Add a routine: a name, its projects, a first prompt and, if you like, a schedule and an icon.",
-    keywords    = "routine agent claude prompt new schedule cron",
+    keywords    = "routine agent claude prompt new schedule cron host machine",
     args        = { name = "string?", projects = "array?", prompt = "string?", schedule = "string?", tz = "string?",
-                    agent = "string?", icon = "string?", color = "string?" },
+                    agent = "string?", icon = "string?", color = "string?", paused = "boolean?", host = "string?" },
     run         = function(ctx, args)
-      -- Each answer that the arguments leave out is asked. The schedule and the icon are asked only when something
-      -- else was.
+      -- Each answer that the arguments leave out is asked. The host, the schedule and the icon are asked only when
+      -- something else was.
       local asked = args.name == nil or args.projects == nil or args.prompt == nil
+      local place = place_of(args.host)
+      if args.host == nil and asked and #places > 1 then
+        place = choose_place("Run the new routine on")
+        if place == nil then return end
+      end
+
       local name = args.name or ask({ title = "New routine", placeholder = "Name, such as morning-triage" },
         function(v) return core.bad_name(v) and ("The name " .. core.bad_name(v)) end)
       if name == nil then return end
@@ -459,7 +580,7 @@ function M.setup(opts)
 
       local projects = args.projects
       if projects == nil then
-        local d = data()
+        local d = data(place)
         local old = core.find(d.routines or {}, name)
         if old then error("Not added: there is a routine " .. old.name .. " already", 0) end
         projects = choose_projects(name, d.projects or {})
@@ -483,8 +604,8 @@ function M.setup(opts)
         if icon == nil then return end
       end
 
-      return perform("add_routine", { name = name, projects = projects, prompt = prompt, schedule = schedule,
-        tz = args.tz, agent = args.agent, icon = icon, color = args.color }, add_local)
+      return perform(place, "add_routine", { name = name, projects = projects, prompt = prompt, schedule = schedule,
+        tz = args.tz, agent = args.agent, icon = icon, color = args.color, paused = args.paused }, add_local)
     end,
   }
 
@@ -492,34 +613,27 @@ function M.setup(opts)
     name        = "edit_routine",
     title       = "Edit Routine…",
     category    = "Routines",
-    description = "Change the name, projects, first prompt, schedule, icon or color of a routine.",
-    keywords    = "routine change rename edit icon emoji color prompt projects schedule",
+    description = "Change a routine: its name, machine, projects, first prompt, schedule, icon or color.",
+    keywords    = "routine change rename edit icon emoji color prompt projects schedule host machine move",
     args        = { name = "string?", new_name = "string?", projects = "array?", prompt = "string?",
-                    schedule = "string?", tz = "string?", icon = "string?", color = "string?" },
+                    schedule = "string?", tz = "string?", icon = "string?", color = "string?", host = "string?",
+                    new_host = "string?" },
     run         = function(ctx, args)
       local changes = { new_name = args.new_name, projects = args.projects, prompt = args.prompt,
         schedule = args.schedule, tz = args.tz, icon = args.icon, color = args.color }
-      local name = args.name
-      -- What the arguments leave out is asked: the routine, then one field and its new value.
-      if name == nil or next(changes) == nil then
-        local d = data()
-        local routines = d.routines or {}
-        if name == nil then
-          if #routines == 0 then error("No routines yet. Add one with Add Routine…", 0) end
-          local items = {}
-          for _, r in ipairs(routines) do
-            table.insert(items, { id = r.name, icon = "clock", subtitle = core.describe(r) })
-          end
-          name = answered(rex.ui.pick{ title = "Edit routine", placeholder = "Filter routines", items = items })
-          if name == nil then return end
-        end
-        local r = core.find(routines, name)
-        if r == nil then error("No routine named " .. name, 0) end
+      local name, place, to = args.name, named_place(args), args.new_host and place_of(args.new_host)
+      local asks = next(changes) == nil and to == nil
+      -- What the arguments leave out is asked: the routine, then one field and its new value. A move needs the routine.
+      if place == nil or asks or to ~= nil then
+        local r, d
+        r, place, d = choose_routine(args, { title = "Edit routine", empty = "No routines yet. Add one with Add Routine…",
+          item = core.describe })
+        if r == nil then return end
         name = r.name
-        if next(changes) == nil then
+        if asks then
           local where = {}
           for _, p in ipairs(r.projects) do table.insert(where, p.session) end
-          local field = answered(rex.ui.pick{ title = "Edit " .. r.name, items = {
+          local fields = {
             { id = "name", title = "Name", subtitle = r.name, icon = "tag" },
             { id = "projects", title = "Projects", subtitle = table.concat(where, ", "), icon = "folder" },
             { id = "prompt", title = "First Prompt", subtitle = r.prompt, icon = "document" },
@@ -527,14 +641,37 @@ function M.setup(opts)
               subtitle = r.schedule and (core.words(r.schedule) or r.schedule) or "by hand only" },
             { id = "icon", title = "Icon", subtitle = r.icon or "none", icon = "star" },
             { id = "color", title = "Color", subtitle = r.color or "by place", icon = "gear" },
-          } })
+          }
+          if #places > 1 then
+            table.insert(fields, 2, { id = "host", title = "Run On", subtitle = place.title, icon = "server" })
+          end
+          local field = answered(rex.ui.pick{ title = "Edit " .. r.name, items = fields })
           if field == nil then return end
           if field == "name" then
             changes.new_name = ask({ title = "New name of " .. r.name, value = r.name }, function(v)
               if core.bad_name(v) then return "The name " .. core.bad_name(v) end
-              local other = core.find(routines, v)
+              local other = core.find(d.routines, v)
               if other and other ~= r then return "There is a routine " .. other.name .. " already" end
             end)
+          elseif field == "host" then
+            to = choose_place("Run " .. r.name .. " on", place)
+            if to == nil or to == place then return end
+            local there = data(to)
+            if core.find(there.routines or {}, r.name) then
+              error("Not moved: there is a routine " .. r.name .. " on " .. to.title .. " already", 0)
+            end
+            -- The folders differ on each machine. The projects there with the same sessions are chosen at first.
+            local same = {}
+            for _, mine in ipairs(r.projects) do
+              for _, p in ipairs(there.projects or {}) do
+                if mine.session:lower() == p.session:lower() then
+                  table.insert(same, p)
+                  break
+                end
+              end
+            end
+            changes.projects = choose_projects(r.name .. " on " .. to.title, there.projects or {}, same)
+            if changes.projects and #changes.projects == 0 then error("Not moved: a routine needs a project", 0) end
           elseif field == "projects" then
             changes.projects = choose_projects(r.name, d.projects or {}, r.projects)
             if changes.projects and #changes.projects == 0 then error("Not changed: a routine needs a project", 0) end
@@ -551,9 +688,11 @@ function M.setup(opts)
           end
           if next(changes) == nil then return end
         end
+        if to ~= nil and to ~= place then return move(r, place, to, changes) end
+        if next(changes) == nil then return { name = r.name, host = place.id, next = r.next } end
       end
       changes.name = name
-      return perform("edit_routine", changes, edit_local)
+      return perform(place, "edit_routine", changes, edit_local)
     end,
   }
 
@@ -563,22 +702,23 @@ function M.setup(opts)
     category    = "Routines",
     description = "Delete a routine. The tabs it started keep running.",
     keywords    = "routine remove",
-    args        = { name = "string?" },
+    args        = { name = "string?", host = "string?" },
     run         = function(ctx, args)
-      local name = args.name
-      if name == nil then
-        local items = {}
-        for _, r in ipairs(data().routines or {}) do
-          table.insert(items, { id = r.name, icon = "clock", subtitle = core.describe(r) })
+      local name, place = args.name, named_place(args)
+      if place == nil then
+        local r
+        r, place = choose_routine(args, { title = "Delete routine", empty = "There are no routines",
+          item = core.describe })
+        if r == nil then return end
+        name = r.name
+        if args.name == nil then
+          local which = name .. (#places > 1 and (" on " .. place.title) or "")
+          local sure = answered(rex.ui.pick{ title = "Delete " .. which .. "? The tabs it started keep running.",
+            items = { { id = "delete", title = "Delete " .. name }, { id = "keep", title = "Keep " .. name } } })
+          if sure ~= "delete" then return end
         end
-        if #items == 0 then error("There are no routines", 0) end
-        name = answered(rex.ui.pick{ title = "Delete routine", placeholder = "Filter routines", items = items })
-        if name == nil then return end
-        local sure = answered(rex.ui.pick{ title = "Delete " .. name .. "? The tabs it started keep running.",
-          items = { { id = "delete", title = "Delete " .. name }, { id = "keep", title = "Keep " .. name } } })
-        if sure ~= "delete" then return end
       end
-      return perform("delete_routine", { name = name }, delete_local)
+      return perform(place, "delete_routine", { name = name }, delete_local)
     end,
   }
 
@@ -588,31 +728,25 @@ function M.setup(opts)
     category    = "Routines",
     description = "Give a routine a schedule, change its schedule, or remove it.",
     keywords    = "routine schedule cron time",
-    args        = { name = "string?", schedule = "string?", tz = "string?" },
+    args        = { name = "string?", schedule = "string?", tz = "string?", host = "string?" },
     run         = function(ctx, args)
-      local name, schedule = args.name, args.schedule
-      if name == nil or schedule == nil then
-        local routines = data().routines or {}
-        if name == nil then
-          local items = {}
-          for _, r in ipairs(routines) do
-            local now = r.next == nil and "no schedule" or r.next == "paused" and (r.schedule .. " · paused")
+      local name, schedule, place = args.name, args.schedule, named_place(args)
+      if place == nil or schedule == nil then
+        local r
+        r, place = choose_routine(args, { title = "Schedule routine", empty = "No routines yet. Add one with Add Routine…",
+          item = function(r)
+            return r.next == nil and "no schedule" or r.next == "paused" and (r.schedule .. " · paused")
               or (r.schedule .. " · next " .. r.next)
-            table.insert(items, { id = r.name, icon = "clock", subtitle = now })
-          end
-          if #items == 0 then error("No routines yet. Add one with Add Routine…", 0) end
-          name = answered(rex.ui.pick{ title = "Schedule routine", placeholder = "Filter routines", items = items })
-          if name == nil then return end
-        end
-        local r = core.find(routines, name)
-        if r == nil then error("No routine named " .. name, 0) end
+          end })
+        if r == nil then return end
+        name = r.name
         if schedule == nil then
           schedule = ask({ title = "Cron schedule of " .. r.name, value = r.schedule or "", placeholder = SCHEDULE_HINT },
             bad_schedule)
           if schedule == nil then return end
         end
       end
-      return perform("schedule_routine", { name = name, schedule = schedule, tz = args.tz }, schedule_local)
+      return perform(place, "schedule_routine", { name = name, schedule = schedule, tz = args.tz }, schedule_local)
     end,
   }
 
@@ -622,22 +756,21 @@ function M.setup(opts)
     category    = "Routines",
     description = "Stop the schedule of a routine, or start it again. You can still start it by hand.",
     keywords    = "routine schedule cron pause resume",
-    args        = { name = "string?", paused = "boolean?" },
+    args        = { name = "string?", paused = "boolean?", host = "string?" },
     run         = function(ctx, args)
-      local name = args.name
-      if name == nil then
-        local items = {}
-        for _, r in ipairs(data().routines or {}) do
-          if r.schedule then
-            table.insert(items, { id = r.name, icon = "clock", detail = r.paused and "Resume" or "Pause",
-              subtitle = r.schedule .. (r.paused and " · paused" or (" · next " .. tostring(r.next))) })
-          end
-        end
-        if #items == 0 then error("No routine has a schedule", 0) end
-        name = answered(rex.ui.pick{ title = "Pause or resume routine", placeholder = "Filter routines", items = items })
-        if name == nil then return end
+      local name, place = args.name, named_place(args)
+      if place == nil then
+        local r
+        r, place = choose_routine(args, { title = "Pause or resume routine", empty = "No routine has a schedule",
+          item = function(r)
+            if r.schedule == nil then return nil end
+            return r.schedule .. (r.paused and " · paused" or (" · next " .. tostring(r.next))),
+              r.paused and "Resume" or "Pause"
+          end })
+        if r == nil then return end
+        name = r.name
       end
-      return perform("pause_routine", { name = name, paused = args.paused }, pause_local)
+      return perform(place, "pause_routine", { name = name, paused = args.paused }, pause_local)
     end,
   }
 
@@ -647,7 +780,15 @@ function M.setup(opts)
     category    = "Routines",
     description = "Open the routines view: each routine with its schedule, its next and last start, and its agent's status.",
     keywords    = "routine view dashboard status overview",
-    run         = function(ctx) return select(ctx, perform("show_routines", {}, show_local)) end,
+    args        = { host = "string?" },
+    run         = function(ctx, args)
+      local place = place_of(args.host)
+      if args.host == nil and #places > 1 then
+        place = choose_place("Show the routines of")
+        if place == nil then return end
+      end
+      return select(ctx, place, perform(place, "show_routines", {}, show_local))
+    end,
   }
 
   rex.action{
@@ -656,7 +797,23 @@ function M.setup(opts)
     category    = "Routines",
     description = "Return every routine with its next run, and the projects Add Routine offers. For scripts and agents.",
     keywords    = "routine list json",
-    run         = function() return data() end,
+    args        = { host = "string?" },
+    run         = function(ctx, args)
+      local list, missing = read_places(args.host)
+      if #list == 1 and #missing == 0 then return list[1].data end
+      -- With several places, each routine and each project has its host.
+      local out = { routines = {}, projects = {} }
+      for _, e in ipairs(list) do
+        for _, key in ipairs({ "routines", "projects" }) do
+          for _, x in ipairs(e.data[key] or {}) do
+            x.host = e.place.id
+            table.insert(out[key], x)
+          end
+        end
+      end
+      if #missing > 0 then out.no_answer = missing end
+      return out
+    end,
   }
 
   if o.key then rex.bind(o.key, "run_routine") end

@@ -52,7 +52,7 @@ local function tick()
   local now_generation = status.config and status.config.generation
   if now_generation ~= generation then
     generation = now_generation
-    local _, err = rex.invoke("list_routines")
+    local _, err = rex.invoke("list_routines", { host = "local" })
     if err and tostring(err):find('defines no action "list_routines"', 1, true) then
       log("the config no longer loads rex-routines, so the scheduler stops")
       rex.stop(0)

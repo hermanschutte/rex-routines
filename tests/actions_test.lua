@@ -125,4 +125,183 @@ return function(t, repo)
     local _, taken = rex.invoke("edit_routine", { name = "t1", new_name = "T2" })
     t.ok(tostring(taken):find("there is a routine t2 already", 1, true), tostring(taken))
   end)
+
+  -- The same actions with a second place: the host "box", a stub that keeps its routines in `there`. They are called
+  -- directly, because this script already defines actions with these names.
+  local here = dir .. "/here.json"
+  -- box.down is its error when it does not answer. It is a field, because after a caught error Rex's Lua no longer
+  -- shares a changed local between two functions.
+  local there, sent, box = {}, {}, {}
+  box.call = function(method, q)
+    t.eq(method, "client.action")
+    table.insert(sent, q)
+    if box.down then return nil, box.down end
+    local a = q.args
+    t.eq(a.host, "local", "a host looks only at its own routines")
+    if q.action == "list_routines" then
+      local list = {}
+      for _, r in pairs(there) do table.insert(list, r) end
+      return { result = { routines = list, projects = { { session = "Alpha", folder = "/box/alpha" },
+        { session = "other", folder = "/box/other" } } } }
+    elseif q.action == "add_routine" then
+      a.host = nil
+      there[a.name] = a
+      return { result = { added = a.name, next = "soon" } }
+    elseif q.action == "delete_routine" then
+      if there[a.name] == nil then return nil, "No routine named " .. a.name end
+      there[a.name] = nil
+      return { result = { deleted = a.name } }
+    end
+    return { result = { name = a.name } }
+  end
+  local server = rex.server
+  rex.server = function(label)
+    if label == "box" then return box end
+    return server(label)
+  end
+  local actions, action = {}, rex.action
+  rex.action = function(a) actions[a.name] = a end
+  assert(loadfile(repo .. "/init.lua"))().setup{ file = here, hosts = { "box" },
+    projects = { { session = "alpha", folder = dir } } }
+  rex.action = action
+  local function invoke(name, args)
+    local ok, r = pcall(actions[name].run, {}, args or {})
+    if ok then return r end
+    return nil, r
+  end
+
+  t.test("add asks for the machine first", function()
+    local titles, restore, questions = answer({ "box", "b1", { "p1" }, "hi", "", "none" })
+    local r, err = invoke("add_routine")
+    restore()
+    t.eq(err, nil)
+    t.eq(r.added, "b1")
+    t.eq(titles[1], "Run the new routine on")
+    t.eq(questions[1].items[1].title, "This Machine")
+    t.eq(questions[1].items[2].id, "box")
+    t.eq(questions[3].items[1].subtitle, "/box/alpha", "the projects of box")
+    t.eq(there.b1.projects[1].folder, "/box/alpha")
+    t.eq(#core.read(here), 0)
+  end)
+
+  t.test("add with every argument asks nothing and adds here", function()
+    local _, err = invoke("add_routine", { name = "h1", prompt = "p", schedule = "0 7 * * *",
+      projects = { { session = "alpha", folder = dir } }, agent = "codex", icon = "🚀", paused = true })
+    t.eq(err, nil)
+    t.eq(core.find(core.read(here), "h1").paused, true)
+    t.eq(there.h1, nil)
+  end)
+
+  t.test("the picks show the routines of both machines", function()
+    local titles, restore, questions = answer({ "box/b1", "*" })
+    local _, err = invoke("run_routine")
+    restore()
+    t.eq(err, nil)
+    t.eq(titles[1], "Run routine")
+    t.eq(questions[1].items[1].title .. "|" .. questions[1].items[1].detail, "h1|This Machine")
+    t.eq(questions[1].items[2].title .. "|" .. questions[1].items[2].detail, "b1|box")
+    t.eq(sent[#sent].action .. " " .. sent[#sent].args.name, "run_routine b1")
+  end)
+
+  t.test("a name is searched on both machines", function()
+    invoke("schedule_routine", { name = "b1", schedule = "0 8 * * *" })
+    t.eq(sent[#sent].action .. " " .. sent[#sent].args.schedule, "schedule_routine 0 8 * * *")
+    invoke("add_routine", { name = "b1", prompt = "p", projects = { dir } })
+    local _, both = invoke("delete_routine", { name = "b1" })
+    t.ok(tostring(both):find("b1 is on local and box: give the host too", 1, true), tostring(both))
+    local r = invoke("delete_routine", { name = "b1", host = "local" })
+    t.eq(r.deleted, "b1")
+    t.ok(there.b1, "b1 of box stays")
+    local _, none = invoke("run_routine", { name = "b1", host = "nope" })
+    t.ok(tostring(none):find("No host nope in the setup of rex-routines. It has local, box", 1, true), tostring(none))
+  end)
+
+  t.test("list has the host of each routine", function()
+    local all = invoke("list_routines")
+    t.eq(all.routines[1].name .. "|" .. all.routines[1].host, "h1|local")
+    t.eq(all.routines[2].name .. "|" .. all.routines[2].host, "b1|box")
+    t.eq(all.projects[#all.projects].host, "box")
+    local own = invoke("list_routines", { host = "local" })
+    t.eq(#own.routines, 1)
+    t.eq(own.routines[1].host, nil)
+  end)
+
+  t.test("edit moves a routine and asks for its projects there", function()
+    local titles, restore, questions = answer({ "local/h1", "host", "box", { "p1" } })
+    local r, err = invoke("edit_routine")
+    restore()
+    t.eq(err, nil)
+    t.eq(r.host, "box")
+    t.eq(table.concat(titles, " / "), "Edit routine / Edit h1 / Run h1 on / Projects of h1 on box")
+    t.eq(questions[2].items[2].title .. "|" .. questions[2].items[2].subtitle, "Run On|This Machine")
+    t.eq(questions[3].items[1].subtitle, "It runs here now")
+    t.eq(questions[4].items[1].selected, true, "the project of box with the same session")
+    t.eq(questions[4].items[2].selected, nil)
+    local moved = there.h1
+    t.eq(moved.projects[1].folder, "/box/alpha")
+    t.eq(moved.schedule .. moved.agent .. moved.icon, "0 7 * * *codex🚀")
+    t.eq(moved.paused, true, "a paused routine stays paused")
+    t.eq(moved.next, nil)
+    t.eq(#core.read(here), 0)
+  end)
+
+  t.test("edit with new_host asks nothing and takes other changes too", function()
+    local r, err = invoke("edit_routine", { name = "h1", new_host = "local", new_name = "h2", projects = { dir } })
+    t.eq(err, nil)
+    t.eq(r.name .. "|" .. r.host, "h2|local")
+    local saved = core.read(here)[1]
+    t.eq(saved.name .. "|" .. saved.projects[1].folder .. "|" .. saved.schedule, "h2|" .. dir .. "|0 7 * * *")
+    t.eq(saved.paused, true)
+    t.eq(there.h1, nil)
+    local same = invoke("edit_routine", { name = "h2", new_host = "local" })
+    t.eq(same.host, "local", "it is there already")
+    t.eq(#core.read(here), 1)
+  end)
+
+  t.test("a move to a machine that has the name changes nothing", function()
+    there.h2 = { name = "h2", prompt = "p", projects = { { session = "other", folder = "/box/other" } } }
+    local _, restore = answer({ "local/h2", "host", "box" })
+    local _, err = invoke("edit_routine")
+    restore()
+    t.ok(tostring(err):find("Not moved: there is a routine h2 on box already", 1, true), tostring(err))
+    t.eq(#core.read(here), 1)
+    there.h2 = nil
+  end)
+
+  t.test("a delete that fails after the move keeps the routine", function()
+    local call = box.call
+    box.call = function(method, q)
+      if q.action == "delete_routine" then return nil, "timed out" end
+      return call(method, q)
+    end
+    local _, err = invoke("edit_routine", { name = "b1", new_host = "local" })
+    box.call = call
+    t.ok(tostring(err):find("b1 is on This Machine now, but the old one can still be on box. Delete it there: box: timed out",
+      1, true), tostring(err))
+    t.ok(core.find(core.read(here), "b1"))
+    invoke("delete_routine", { name = "b1", host = "local" })
+  end)
+
+  t.test("a host that does not answer leaves the routines here", function()
+    box.down = "no connection"
+    local titles, restore, questions = answer({ "local/h2" })
+    local _, err = invoke("pause_routine")
+    restore()
+    local _, none = invoke("run_routine", { name = "b1" })
+    local all = invoke("list_routines")
+    box.down = nil
+    t.eq(err, nil)
+    t.eq(titles[1], "Pause or resume routine (no answer from box)")
+    t.eq(questions[1].items[1].detail, "Resume · This Machine")
+    t.eq(core.find(core.read(here), "h2").paused, nil)
+    t.ok(tostring(none):find("No routine named b1. Not searched: box: no connection", 1, true), tostring(none))
+    t.eq(all.no_answer[1].id .. "|" .. all.no_answer[1].err, "box|box: no connection")
+  end)
+
+  t.test("host and hosts together are refused", function()
+    local ok, err = pcall(assert(loadfile(repo .. "/init.lua"))().setup, { host = "a", hosts = { "b" } })
+    t.eq(ok, false)
+    t.ok(tostring(err):find("use host or hosts, not both", 1, true), tostring(err))
+  end)
+  rex.server = server
 end

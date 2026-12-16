@@ -93,8 +93,9 @@ not change other lines of the user's Rex config, and do not add, change or delet
 9. Tell the user that the actions are in the command palette under Routines, and that **Add Routine…** makes the
    first routine. Point to [Your first routine](#your-first-routine).
 
-When the user wants the routines on another machine, follow [Use a routine machine](#use-a-routine-machine) and do
-these steps on both machines. To update an install, do steps 1, 2, 3, 5 and 6.
+When the user wants the routines on another machine, or on two machines, follow
+[Use a routine machine](#use-a-routine-machine) and do these steps on both machines. To update an install, do steps 1,
+2, 3, 5 and 6.
 
 ## Your first routine
 
@@ -128,7 +129,8 @@ To change a routine later:
 | **Pause or Resume Routine…** | Stops the schedule of a routine, or starts it again. You can still start the routine yourself. |
 | **Delete Routine…** | Removes a routine. The tabs it started keep running. |
 
-To change the time zone or the agent of a routine, change the [routines file](#the-routines-file).
+To change the time zone or the agent of a routine, change the [routines file](#the-routines-file). To run some
+routines on your laptop and others on a machine that stays on, see [Routines on two machines](#routines-on-two-machines).
 
 ## The routines view
 
@@ -284,12 +286,39 @@ The routines file, the scheduler and the log are then on the host. Your laptop h
 Rex for iOS runs an action on the server of the session you are in, from that server's config. In a session on the
 host, the iPhone and the iPad get the same actions and the same routines.
 
+### Routines on two machines
+
+Some routines need a folder on your laptop. Others must start on time while the laptop sleeps. With `hosts` in place of
+`host`, you choose the machine for each routine:
+
+```lua
+require("rex-routines").setup{ hosts = { "devbox" }, key = "shift+cmd+r" }
+```
+
+The machine you choose has the routine in its routines file, starts it on its schedule and opens its tabs. From your
+laptop, you work with the routines of both:
+
+- **Add Routine…** first asks which machine runs the routine, then offers the projects of that machine. Your laptop
+  is **This Machine**.
+- **Edit Routine…** has the field **Run On**, which moves a routine to the other machine. It asks for the projects
+  again, because the folders can be different there. A schedule without a time zone then uses the time zone of the
+  new machine. The view there shows no last start until the routine starts again.
+- **Run Routine…**, **Schedule Routine…**, **Pause or Resume Routine…** and **Delete Routine…** list the routines of
+  both machines, with the machine next to each one. Two routines on different machines can have the same name.
+- **Show Routines** asks which machine to show.
+
+When the other machine does not answer within 10 seconds, the list says so and shows the routines of your laptop.
+Install the same version of the plugin on both machines. `hosts` can have more than one label.
+
+A laptop that sleeps starts its routines late, as [How the scheduler runs](#how-the-scheduler-runs) explains. On the
+iPhone and the iPad, you see only the routines of the machine whose session you are in.
+
 ## Actions
 
 | Action | Arguments | |
 | --- | --- | --- |
 | `run_routine` | `name`, `project` | Run Routine…: start a routine. `project` is the session of one project, or `*` for all. |
-| `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent`, `icon`, `color` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
+| `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent`, `icon`, `color`, `paused` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
 | `edit_routine` | `name`, `new_name`, `projects`, `prompt`, `schedule`, `tz`, `icon`, `color` | Edit Routine…: change the fields that the arguments give. Without one, it asks which field to change. An empty `schedule`, `tz`, `icon` or `color` removes it. |
 | `delete_routine` | `name` | Delete Routine…. The tabs it started keep running. |
 | `schedule_routine` | `name`, `schedule`, `tz` | Schedule Routine…: give a routine a schedule, or change it. An empty `schedule` removes it. |
@@ -306,6 +335,23 @@ rex do run_routine name=update-deps
 rex do list_routines
 ```
 
+With [`hosts`](#routines-on-two-machines), each action also takes `host`: a label, or `local` for this machine.
+Without `host`:
+
+- `add_routine` adds the routine on this machine when the arguments have its name, projects and prompt.
+- `list_routines` returns the routines of every machine, each with its `host`. `no_answer` has the machines that did
+  not answer.
+- `show_routines` asks which machine to show.
+- The other actions look for the routine by its name on every machine. When two machines have that name, the action
+  fails and tells you to give the host.
+
+`edit_routine` also takes `new_host`, which moves the routine. Without `projects`, it keeps the same sessions and
+folders:
+
+```sh
+rex do edit_routine --args '{"name": "deps", "new_host": "devbox", "projects": ["~/work/app"]}'
+```
+
 ## Options
 
 All are optional.
@@ -317,7 +363,8 @@ All are optional.
 | `tz` | the server's time zone | The time zone of schedules without their own. |
 | `projects` | none | A list of `{ session = "...", folder = "..." }` for Add Routine, or a function that returns one. With `host`, set it on the host: Add Routine offers the host's projects. |
 | `key` | none | A key for Run Routine, such as `"shift+cmd+r"`. |
-| `host` | none | Keep the routines on that Rex host, and start them there. |
+| `host` | none | Keep the routines on that Rex host, and start them there. See [Use a routine machine](#use-a-routine-machine). |
+| `hosts` | none | A list of Rex hosts, such as `{ "devbox" }`: keep routines on this machine and on each host. Use `host` or `hosts`, not both. See [Routines on two machines](#routines-on-two-machines). |
 | `scheduler` | `true` | `false`: no schedules on this server. |
 | `rex` | found | The `rex` program. The plugin looks where Rex installs it. |
 
@@ -353,7 +400,7 @@ When something does not work:
 
 ```sh
 TZ=America/New_York rex do tests/run.lua   # unit tests
-tests/integration.sh                       # two Rex servers of its own; about three minutes
+tests/integration.sh                       # three Rex servers of its own; about four minutes
 ```
 
 ## Credits
