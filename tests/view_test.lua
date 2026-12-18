@@ -28,6 +28,7 @@ return function(t, repo)
       ["*/15 * * * *"] = "every 15 minutes",
       ["0 * * * *"] = "hourly",
       ["5 * * * *"] = "hourly at :05",
+      ["2026-12-24 09:00"] = "once on 2026-12-24 09:00",
       ["0 */6 * * *"] = "every 6 hours",
       ["30 */2 * * *"] = "every 2 hours at :30",
     }
@@ -160,6 +161,14 @@ return function(t, repo)
       "a cron line without words")
     t.ok(lines[#lines]:find("^   ⇧⌘R  run     ⇧⌘P  Routines… +● scheduler running $"), lines[#lines])
     for _, line in ipairs(lines) do t.ok(screen.width(line) <= 80, "too wide: " .. line) end
+  end)
+
+  t.test("a one-time start shows once and its time", function()
+    local d = { now = now, tz = "UTC", routines = {
+      { name = "check", icon = "🔔", prompt = "x", projects = P, schedule = "2026-12-21 07:07" } }, runs = {}, status = {} }
+    local lines, text = render(d, 80)
+    t.eq(lines[2], "  1 routine · 0 running · next 🔔 check in 5d 21h")
+    t.ok(text:find("▍    once · next in 5d 21h (Mon 21 Dec 07:07) · not started yet", 1, true), text)
   end)
 
   t.test("a narrow screen wraps", function()

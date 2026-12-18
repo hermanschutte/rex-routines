@@ -68,6 +68,22 @@ return function(t, repo)
     t.eq(core.read(file)[1].schedule, nil)
   end)
 
+  t.test("a one-time start in the past is refused", function()
+    local _, err = rex.invoke("add_routine", { name = "past", prompt = "p", schedule = "2020-01-01 09:00",
+      projects = { { session = "alpha", folder = dir } } })
+    t.ok(err and tostring(err):find("Not added: the time 2020-01-01 09:00 has passed", 1, true), tostring(err))
+    t.eq(core.find(core.read(file), "past"), nil)
+    local r
+    r, err = rex.invoke("add_routine", { name = "later", prompt = "p", schedule = "2099-01-01 09:00",
+      projects = { { session = "alpha", folder = dir } } })
+    t.eq(err, nil)
+    t.ok(r.next:find("2099-01-01 09:00", 1, true), r.next)
+    _, err = rex.invoke("schedule_routine", { name = "later", schedule = "2020-01-01 09:00" })
+    t.ok(err and tostring(err):find("has passed", 1, true), tostring(err))
+    t.eq(core.find(core.read(file), "later").schedule, "2099-01-01 09:00")
+    rex.invoke("delete_routine", { name = "later" })
+  end)
+
   t.test("add reads an empty icon and color as none", function()
     local r, err = rex.invoke("add_routine", { name = "t8", prompt = "p", projects = { dir }, icon = "", color = "" })
     t.eq(err, nil)

@@ -162,6 +162,32 @@ return function(t)
     t.eq(core.next_run(core.options{}, r, at5), nil)
   end)
 
+  t.test("due: a one-time start starts once, also when the scheduler did not see it before", function()
+    local o = core.options{}
+    local now = t.at(2026, 12, 21, 9, 7)
+    local r = routine{ schedule = "2026-12-21 09:07" }
+    t.eq(core.check(r), nil)
+    local start, state = core.due(o, { r }, {}, now - 60)
+    t.eq(#start, 0, "not before its time")
+    start, state = core.due(o, { r }, state, now + 30)
+    t.eq(#start, 1)
+    start, state = core.due(o, { r }, {}, now + 3600)
+    t.eq(#start, 1, "a time that passed while the scheduler was off")
+    start = core.due(o, { r }, state, now + 7200)
+    t.eq(#start, 0, "one start only")
+  end)
+
+  t.test("passed: a one-time start must be after now", function()
+    local o = core.options{}
+    local now = t.at(2026, 12, 18, 12, 0)
+    t.eq(core.passed(o, routine{ schedule = "2026-12-21 09:07" }, now), nil)
+    t.eq(core.passed(o, routine{ schedule = "2026-12-18 11:59" }, now), "the time 2026-12-18 11:59 has passed")
+    t.eq(core.passed(o, routine{ schedule = "0 7 * * *" }, now), nil, "a cron line")
+    t.eq(core.passed(o, routine(), now), nil, "no schedule")
+    t.ok(core.next_run(o, routine{ schedule = "2026-12-21 09:07" }, now):find("2026-12-21 09:07", 1, true))
+    t.eq(core.next_run(o, routine{ schedule = "2026-12-18 11:59" }, now), "never")
+  end)
+
   t.test("describe", function()
     local r = routine{ projects = { { session = "a", folder = "~/a" }, { session = "b", folder = "~/b" } } }
     t.eq(core.describe(r), "/triage in a, b")

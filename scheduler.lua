@@ -3,7 +3,8 @@
 --   rex do scheduler.lua --args '{"file": ..., "state_dir": ..., "rex": ..., "tz": ..., "agent": ...}'
 --
 -- Every 30 seconds it reads the routines file and starts each routine whose schedule came due. Slots that passed
--- while it was not running (the machine slept, the server restarted) start the routine once. It writes what it does
+-- while it was not running (the machine slept, the server restarted) start the routine once. A routine with a
+-- one-time schedule (a date and time) is deleted after its start. It writes what it does
 -- to scheduler.log in the state folder. It stops when its server gives no status for 5 minutes, when a config load
 -- stops it, and when a config load leaves rex-routines out.
 
@@ -80,6 +81,19 @@ local function tick()
       log("started " .. s.routine.name .. (s.slots > 1 and (", once for " .. s.slots .. " slots that passed") or ""))
       local recorded, rerr = pcall(core.record_run, o, s.routine.name, "schedule")
       if not recorded then log("could not record the start of " .. s.routine.name .. ": " .. tostring(rerr)) end
+      if cron.parse(s.routine.schedule).once then
+        -- Its one start is done. A routine that got a new schedule since then stays.
+        local deleted, derr = pcall(core.change, o.file, function(routines)
+          local r, i = core.find(routines, s.routine.name)
+          if r and r.schedule == s.routine.schedule then table.remove(routines, i) end
+        end)
+        if deleted then
+          pcall(core.forget_run, o, s.routine.name)
+          log("deleted " .. s.routine.name .. ", because its schedule had one start")
+        else
+          log("could not delete " .. s.routine.name .. " after its one start: " .. tostring(derr))
+        end
+      end
     else
       log("could not start " .. s.routine.name .. ": " .. tostring(err))
     end
