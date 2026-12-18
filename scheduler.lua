@@ -4,8 +4,8 @@
 --
 -- Every 30 seconds it reads the routines file and starts each routine whose schedule came due. Slots that passed
 -- while it was not running (the machine slept, the server restarted) start the routine once. It writes what it does
--- to scheduler.log in the state folder. It stops when its server stops, when a config load stops it, and when a
--- config load leaves rex-routines out.
+-- to scheduler.log in the state folder. It stops when its server gives no status for 5 minutes, when a config load
+-- stops it, and when a config load leaves rex-routines out.
 
 -- The folder of this file. Standard Lua puts "@" before the path; Rex does not.
 local here = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.-)[^/]*$")
@@ -41,13 +41,20 @@ local function write_state(state)
   written = text
 end
 
-local problem, generation
+local problem, generation, failing_since
 local function tick()
-  local status = rex.call("server.status")
+  -- A busy server can let one call time out, so only calls that fail for 5 minutes stop the scheduler.
+  local status, err = rex.call("server.status")
   if status == nil then
-    log("the Rex server stopped, so the scheduler stops")
-    rex.stop(0)
+    failing_since = failing_since or os.time()
+    log("the Rex server gave no status: " .. tostring(err))
+    if os.time() - failing_since >= 300 then
+      log("the Rex server gave no status for 5 minutes, so the scheduler stops")
+      rex.stop(0)
+    end
+    return
   end
+  failing_since = nil
   -- A config load without setup{} cannot stop this scheduler, so after each load it checks that rex-routines is there.
   local now_generation = status.config and status.config.generation
   if now_generation ~= generation then

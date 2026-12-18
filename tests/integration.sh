@@ -6,8 +6,8 @@
 #
 #   tests/integration.sh [rex]
 #
-# It takes about four minutes, because it waits for schedules that come due each minute, and for a scheduler to see
-# that the config left rex-routines out.
+# It takes about ten minutes, because it waits for schedules that come due each minute, for a scheduler to see
+# that the config left rex-routines out, and for a scheduler to give up on a server that stopped (5 minutes).
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -283,7 +283,7 @@ if has "$out" '"own":"h1"' && has "$out" "no answer in 10 seconds" && [ "$took" 
 echo "== the scheduler stops with its server"
 pid=$(cat "$ms/scheduler.pid")
 kill "$(cat "$m/server.pid")"
-if wait_for 45 sh -c "! kill -0 $pid 2>/dev/null"; then ok "the scheduler stopped"; else fail "the scheduler still runs"; fi
+if wait_for 400 sh -c "! kill -0 $pid 2>/dev/null"; then ok "the scheduler stopped"; else fail "the scheduler still runs"; fi
 out=$(H do list_routines)
 if has "$out" '"name":"h1"' && has "$out" '"no_answer":[{'; then ok "without m, h lists its own routines and says that m gave no answer"; else fail "h without m: $out"; fi
 check "and h runs its own" H do run_routine --args '{"name":"h1","project":"*","host":"local"}'

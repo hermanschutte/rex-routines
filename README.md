@@ -239,8 +239,9 @@ routine starts once when the scheduler is back. So a laptop that sleeps starts i
 time, keep the routines on a machine that stays on, and use it from your laptop. See
 [Use a routine machine](#use-a-routine-machine).
 
-A config reload restarts the scheduler, and it stops when the server stops. A reload stops it when the config has
-`host` or `scheduler = false`, and within 30 seconds when the config no longer calls `setup{}`.
+A config reload restarts the scheduler. It stops when the server gives no status for 5 minutes, so a busy server that
+lets one call time out does not stop it. A reload stops it when the config has `host` or `scheduler = false`, and
+within 30 seconds when the config no longer calls `setup{}`.
 
 ## Agents
 
@@ -400,7 +401,7 @@ When something does not work:
 
 ```sh
 TZ=America/New_York rex do tests/run.lua   # unit tests
-tests/integration.sh                       # three Rex servers of its own; about four minutes
+tests/integration.sh                       # three Rex servers of its own; about ten minutes
 ```
 
 ## Credits
