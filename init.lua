@@ -269,7 +269,8 @@ local function edit_local(o, args)
         error("Not changed: there is a routine " .. other.name .. " already", 0)
       end
     end
-    local err = core.check(r) or ((args.schedule ~= nil or args.tz ~= nil) and core.passed(o, r, os.time())) or nil
+    local err = core.check(r)
+      or ((args.schedule ~= nil or args.tz ~= nil or r.name ~= old) and core.passed(o, r, os.time())) or nil
     if err then error("Not changed: " .. err, 0) end
     if r.name ~= old then
       -- The routine changes also when the record fails.
@@ -302,6 +303,8 @@ local function pause_local(o, args)
     local paused = args.paused
     if paused == nil then paused = not r.paused end
     r.paused = paused or nil
+    local err = not paused and core.passed(o, r, os.time())
+    if err then error("Not resumed: " .. err, 0) end
     return { name = r.name, paused = paused, next = core.next_run(o, r, os.time()) }
   end)
 end

@@ -317,8 +317,9 @@ function M.run(o, r, only, focus)
   return session_id
 end
 
--- What is wrong with a one-time schedule whose time is not after `now`, or nil. Only a new schedule needs this check:
--- the scheduler deletes a routine after its one start.
+-- What is wrong with a one-time schedule whose time is not after `now`, or nil. A new schedule, a resume and a new name
+-- need this check. The scheduler starts a one-time routine that is new to its state also when its time has passed, and
+-- a pause or a new name takes a routine out of that state. After its one start, the scheduler deletes the routine.
 function M.passed(o, r, now)
   local s = r.schedule and cron.parse(r.schedule)
   if not (s and s.once) then return nil end

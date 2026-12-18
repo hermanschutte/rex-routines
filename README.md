@@ -241,7 +241,8 @@ time it starts.
 | --- | --- |
 | `2026-12-24 09:00` | once, at 09:00 on 24 December 2026, then the routine is deleted |
 
-The time must be in the future when you add the routine. When the machine sleeps or the server is off at that time,
+The time must be in the future when you add the routine, resume it, or give it a new name. A routine that was paused
+at its time does not start: give it a new time, or delete it. When the machine sleeps or the server is off at that time,
 the routine starts once when the scheduler is back, as other schedules do. When it cannot start, it stays in the list
 and `scheduler.log` says why.
 
