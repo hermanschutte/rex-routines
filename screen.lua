@@ -190,7 +190,9 @@ function M.lines(d, width)
     add("")
     if btext then pair(left, lw, paint(bcodes, btext), bw) else add(left) end
 
-    local parts = { r.schedule and (core.words(r.schedule) or r.schedule) or "by hand only" }
+    -- A one-time start that is still to come is "once": its time follows as the next start.
+    local once = row.t and cron.parse(r.schedule).once
+    local parts = { once and "once" or r.schedule and (core.words(r.schedule) or r.schedule) or "by hand only" }
     if r.paused then
       table.insert(parts, "paused")
     elseif row.t then

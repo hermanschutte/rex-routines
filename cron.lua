@@ -8,10 +8,13 @@
 -- Sunday. As in Vixie cron, when both day-of-month and day-of-week are restricted, a day matches if either does.
 -- Shorthands: @yearly (@annually), @monthly, @weekly, @daily (@midnight), @hourly.
 --
+-- rex-routines adds one-time schedules: a date and time, YYYY-MM-DD HH:MM, is one start at that time.
+--
 -- Daylight saving time: a time that doesn't exist (02:30 on the spring-forward day) is skipped that day; a time that
 -- happens twice (01:30 on the fall-back day) runs once, the first time.
 
 local LOCAL = (...).localtime -- the clock module, passed by whoever loads this file
+local timegm = (...).timegm
 
 local M = {}
 
@@ -89,6 +92,15 @@ function M.parse(expr)
   if type(expr) ~= "string" then return nil, "schedule: missing" end
   local text = expr:gsub("^%s+", ""):gsub("%s+$", "")
   text = SHORTHANDS[text:lower()] or text
+  local y, mo, d, h, mi = text:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[ T](%d%d):(%d%d)$")
+  if y then
+    local once = { year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h), min = tonumber(mi) }
+    local back = os.date("!*t", timegm(once))
+    if once.hour > 23 or once.min > 59 or back.month ~= once.month or back.day ~= once.day then
+      return nil, string.format("schedule %q: no such date and time", expr)
+    end
+    return { expr = expr, once = once }
+  end
   local parts = {}
   for p in text:gmatch("%S+") do parts[#parts + 1] = p end
   if #parts ~= 5 then
@@ -124,6 +136,11 @@ end
 -- read in; the default is the process's local time.
 function M.next(s, after, clock)
   clock = clock or LOCAL
+  if s.once then
+    local o = s.once
+    local t = clock.time { year = o.year, month = o.month, day = o.day, hour = o.hour, min = o.min, sec = 0 }
+    return t > after and t or nil
+  end
   local after_wall = wall(clock.date(after))
   local t = math.floor(after / 60) * 60 + 60
   local limit = after + 8 * 366 * 86400

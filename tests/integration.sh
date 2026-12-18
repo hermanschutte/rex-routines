@@ -112,12 +112,19 @@ if grep -qF "time zone Africa/Johannesburg" "$ms/scheduler.log"; then ok "it log
 check "a session c with its own tab" M new c --window first --json -- sleep 600
 check "add t2, each minute" M do add_routine --args "{\"name\":\"t2\",\"prompt\":\"tick\",\"projects\":[\"$m/c\"],\"schedule\":\"* * * * *\"}"
 if has "$(M do list_routines)" '"next":"'; then ok "list shows the next run"; else fail "no next run: $(M do list_routines)"; fi
+once=$(TZ=Africa/Johannesburg date -d '+2 minutes' '+%Y-%m-%d %H:%M' 2>/dev/null || TZ=Africa/Johannesburg date -v+2M '+%Y-%m-%d %H:%M')
+check "add t3, one start" M do add_routine --args "{\"name\":\"t3\",\"prompt\":\"once\",\"projects\":[\"$m/c\"],\"schedule\":\"$once\"}"
+refuse "a one-time start in the past is refused" "has passed" M do add_routine --args "{\"name\":\"t4\",\"prompt\":\"p\",\"projects\":[\"$m/c\"],\"schedule\":\"2020-01-01 09:00\"}"
 if wait_for 100 grep -qF "started t2" "$ms/scheduler.log"; then ok "t2 started on its schedule"; else fail "t2: $(cat "$ms/scheduler.log")"; fi
 if wait_for 10 sh -c "'$rex' --autostart=false -S 'unix://$m/s.sock' capture -s c -w t2 | grep -qF -- '$m/c|tick'"; then
   ok "in the session named after its folder"; else fail "session c: $(M ls 2>&1)"; fi
 active=$(M window ls -s c --json | tr -d ' \n' | sed 's/.*"active_window_id":"\([^"]*\)".*/\1/')
 if M window ls -s c --json | tr -d ' \n' | grep -qF "\"window_id\":\"$active\",\"label\":\"first\""; then
   ok "the scheduled tab does not take the focus"; else fail "active window: $(M window ls -s c --json)"; fi
+if wait_for 180 grep -qF "deleted t3" "$ms/scheduler.log" && grep -qF "started t3" "$ms/scheduler.log" && ! grep -qF '"t3"' "$m/routines.json"; then
+  ok "t3 started once, then the scheduler deleted it"; else fail "t3: $(cat "$ms/scheduler.log")"; fi
+if wait_for 10 sh -c "'$rex' --autostart=false -S 'unix://$m/s.sock' capture -s c -w t3 | grep -qF -- '$m/c|once'"; then
+  ok "t3 ran its agent"; else fail "t3 tab: $(M window ls -s c --json)"; fi
 out=$(M do pause_routine --args '{"name":"t2"}')
 if has "$out" '"paused":true'; then ok "pause t2"; else fail "pause: $out"; fi
 if has "$(M do list_routines)" '"next":"paused"'; then ok "list shows it paused"; else fail "list after pause"; fi

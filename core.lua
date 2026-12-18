@@ -317,6 +317,16 @@ function M.run(o, r, only, focus)
   return session_id
 end
 
+-- What is wrong with a one-time schedule whose time is not after `now`, or nil. A new schedule, a resume and a new name
+-- need this check. The scheduler starts a one-time routine that is new to its state also when its time has passed, and
+-- a pause or a new name takes a routine out of that state. After its one start, the scheduler deletes the routine.
+function M.passed(o, r, now)
+  local s = r.schedule and cron.parse(r.schedule)
+  if not (s and s.once) then return nil end
+  local c = clock.get(r.tz or o.tz)
+  if c and cron.next(s, now, c) == nil then return "the time " .. r.schedule .. " has passed" end
+end
+
 -- The next run of a routine after `now`, as text in the time zone of its schedule, or nil when it has no schedule.
 function M.next_run(o, r, now)
   if r.schedule == nil then return nil end
@@ -347,10 +357,14 @@ local function step(set, lo, cycle)
   return n
 end
 
--- A schedule in words, such as "weekdays 09:00", "Mondays 07:00" or "every 15 minutes", or nil when it has no short
--- form.
+-- A schedule in words, such as "weekdays 09:00", "Mondays 07:00", "every 15 minutes" or "once on 2026-12-24 09:00", or
+-- nil when it has no short form.
 function M.words(expr)
   local s = cron.parse(expr)
+  if s and s.once then
+    local o = s.once
+    return string.format("once on %04d-%02d-%02d %02d:%02d", o.year, o.month, o.day, o.hour, o.min)
+  end
   if s == nil or #members(s.month, 1, 12) ~= 12 then return nil end
   local minutes, hours = members(s.minute, 0, 59), members(s.hour, 0, 23)
   -- Each day of the month, and each day of the week. Without a * field, a day matches either field (as cron.lua
@@ -428,14 +442,16 @@ end
 
 -- Which scheduled routines are due at `now`. `state` holds, for each scheduled routine, the time up to which its
 -- slots are handled. A routine new to the state starts from now, so adding it starts nothing. Slots that passed while
--- the scheduler was off (a sleep, a restart) start the routine once. Returns the routines to start, with how many of
--- their slots passed, and the new state. A paused routine or one without a schedule leaves the state, so it starts
--- counting again when it comes back.
+-- the scheduler was off (a sleep, a restart) start the routine once. A one-time schedule new to the state starts from
+-- the beginning, so its time starts it also when the scheduler did not see it before. Returns the routines to start,
+-- with how many of their slots passed, and the new state. A paused routine or one without a schedule leaves the
+-- state, so it starts counting again when it comes back.
 function M.due(o, routines, state, now)
   local start, next_state = {}, {}
   for _, r in ipairs(routines) do
     if M.check(r) == nil and r.schedule ~= nil and not r.paused then
       local last = state[r.name]
+      if last == nil and cron.parse(r.schedule).once then last = 0 end
       next_state[r.name] = last or now
       local c = last and clock.get(r.tz or o.tz)
       if c then

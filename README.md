@@ -3,10 +3,11 @@
 Stop typing the same prompt into the same projects every morning. A routine for [Rex](https://www.superlogical.com/rex)
 keeps the prompt and the projects. When it starts, it opens a tab in the Rex session of each project and runs your
 coding agent there with the prompt. Start a routine from the command palette or with a key, or give it a cron
-schedule and it starts on its own.
+schedule and it starts on its own. Give it a date and time, and it starts once, then goes away.
 
-For example, `morning-triage` runs `/morning-triage` in two projects at 07:00 on weekdays, and `seo-check` runs
-`/seo-check` in three projects when you choose it.
+For example, `morning-triage` runs `/morning-triage` in two projects at 07:00 on weekdays, `seo-check` runs
+`/seo-check` in three projects when you choose it, and `deploy-check` looks at Monday's release on Wednesday at
+09:00, also when you closed every tab since Monday.
 
 **Show Routines** shows which agents work, which are done and which wait for you, next to when each routine
 starts next:
@@ -109,8 +110,9 @@ When the user wants the routines on another machine, or on two machines, follow
      then choose **Use these projects**. Choose **Other Folder…** to add a new one.
    - **First prompt of morning-triage**: what the agent gets first, such as `/morning-triage` or `Check the open
      pull requests`.
-   - **Cron schedule of morning-triage**: when it starts on its own, such as `0 7 * * 1-5` for 07:00 on weekdays.
-     Leave it empty to start the routine only when you choose it. See [Schedules](#schedules).
+   - **Cron schedule of morning-triage**: when it starts on its own, such as `0 7 * * 1-5` for 07:00 on weekdays,
+     or a date and time such as `2026-12-24 09:00` for one start. Leave it empty to start the routine only when you
+     choose it. See [Schedules](#schedules).
    - **Icon of morning-triage**: the icon of the routine in the routines view. Pick an emoji from the list, or type
      a word such as `tests` to find one. Choose **Other Icon…** to type your own emoji or short text, or **No Icon**.
 
@@ -143,7 +145,7 @@ routine then shows:
 
 - Its icon, its name and the status of its agent, at the right.
 - Its schedule in words, such as `weekdays 07:00`, and when it starts next. A routine without a schedule shows
-  `by hand only`. A paused routine shows `paused`.
+  `by hand only`. A routine with one start shows `once`. A paused routine shows `paused`.
 - Its last start. `by hand` means that someone started it with Run Routine. The view knows only the starts
   since you installed the plugin.
 
@@ -197,7 +199,7 @@ The scheduler and the view read it again each time, so you do not need a reload.
 | `name` | required | Different for each routine, in any case. It names the tabs, and Claude Code's session. |
 | `prompt` | required | The first prompt, such as `/morning-triage` or `Check the open pull requests`. |
 | `projects` | required | Each has a `folder` and a `session`: the label of a Rex session. A routine opens a tab in that session, and makes the session when there is none. |
-| `schedule` | none | A [cron line](#schedules). Without one, the routine starts only when you start it. |
+| `schedule` | none | A [cron line](#schedules), or a date and time for [one start](#one-start). Without one, the routine starts only when you start it. |
 | `tz` | the `tz` option | The time zone of the schedule, such as `America/New_York`. Without it, the server's own. |
 | `agent` | the `agent` option | The command that runs in each tab. See [Agents](#agents). |
 | `paused` | `false` | `true` stops the schedule. You can still start the routine yourself. |
@@ -227,6 +229,30 @@ This is how Vixie cron and cronie work.
 
 When daylight saving time starts, a time that does not exist that day is skipped. When it ends, a time that occurs
 twice starts the routine once.
+
+### One start
+
+A date and time, `YYYY-MM-DD HH:MM`, is a schedule with one start. Use it for work that must happen later, once:
+check a deploy in two days, look at a pull request again on Monday. The scheduler starts the routine at that time
+and then deletes it, so the list keeps only what is still to come. **Show Routines** shows it as `once`, with the
+time it starts.
+
+| Schedule | Starts |
+| --- | --- |
+| `2026-12-24 09:00` | once, at 09:00 on 24 December 2026, then the routine is deleted |
+
+The time must be in the future when you add the routine, resume it, or give it a new name. A routine that was paused
+at its time does not start: give it a new time, or delete it. When the machine sleeps or the server is off at that time,
+the routine starts once when the scheduler is back, as other schedules do. When it cannot start, it stays in the list
+and `scheduler.log` says why.
+
+An agent can add a one-time routine for itself, so that a check it plans for later does not depend on its own
+session:
+
+```sh
+rex do add_routine --args '{"name":"deploy-check","prompt":"Check the error rate since the release at 14:00 and report.",
+  "projects":[{"session":"app","folder":"~/code/app"}],"schedule":"2026-12-24 09:00"}'
+```
 
 ### How the scheduler runs
 

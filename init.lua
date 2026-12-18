@@ -40,7 +40,8 @@ local function ask(q, check)
   end
 end
 
-local SCHEDULE_HINT = "Minute hour day month weekday: 0 7 * * 1-5 is 07:00 on weekdays. Empty: only by hand"
+local SCHEDULE_HINT = "Minute hour day month weekday: 0 7 * * 1-5 is 07:00 on weekdays. 2026-12-24 09:00 starts once. "
+  .. "Empty: only by hand"
 
 -- An empty schedule is no schedule.
 local function bad_schedule(v)
@@ -221,7 +222,7 @@ local function add_local(o, args)
   }
   -- A routine without a schedule has nothing to pause.
   if r.schedule ~= nil and args.paused then r.paused = true end
-  local err = core.check(r)
+  local err = core.check(r) or core.passed(o, r, os.time())
   if err then error("Not added: " .. err, 0) end
   return core.change(o.file, function(routines)
     local old = core.find(routines, r.name)
@@ -269,6 +270,7 @@ local function edit_local(o, args)
       end
     end
     local err = core.check(r)
+      or ((args.schedule ~= nil or args.tz ~= nil or r.name ~= old) and core.passed(o, r, os.time())) or nil
     if err then error("Not changed: " .. err, 0) end
     if r.name ~= old then
       -- The routine changes also when the record fails.
@@ -287,7 +289,7 @@ local function schedule_local(o, args)
     r.schedule = args.schedule ~= "" and args.schedule or nil
     if args.tz ~= nil then r.tz = args.tz ~= "" and args.tz or nil end
     if r.schedule == nil then r.paused = nil end
-    local err = core.check(r)
+    local err = core.check(r) or core.passed(o, r, os.time())
     if err then error("Not changed: " .. err, 0) end
     return { name = r.name, schedule = r.schedule, next = core.next_run(o, r, os.time()) }
   end)
@@ -301,6 +303,8 @@ local function pause_local(o, args)
     local paused = args.paused
     if paused == nil then paused = not r.paused end
     r.paused = paused or nil
+    local err = not paused and core.passed(o, r, os.time())
+    if err then error("Not resumed: " .. err, 0) end
     return { name = r.name, paused = paused, next = core.next_run(o, r, os.time()) }
   end)
 end
