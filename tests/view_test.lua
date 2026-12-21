@@ -170,22 +170,22 @@ return function(t, repo)
       for i, line in ipairs(lines) do lines[i] = line:gsub("\27%[[%d;?]*%a", "") end
       return lines, view, table.concat(lines, "\n")
     end
-    local lines, view, text = frame(13, 1)
-    t.ok(#lines <= 13, #lines .. " lines")
+    local lines, view, text = frame(15, 1)
+    t.ok(#lines <= 15, #lines .. " lines")
     t.eq(view.top, 1)
     t.eq(view.up, nil)
     t.eq(lines[view.down], "  ▼ 2 more")
     t.ok(text:find("deps", 1, true) and not text:find("release-notes", 1, true), text)
     t.ok(lines[#lines]:find("↑↓  scroll", 1, true), "the keys that scroll: " .. lines[#lines])
-    lines, view, text = frame(13, view.page_down)
+    lines, view, text = frame(15, view.page_down)
     t.eq(view.top, 3, "a page down")
     t.eq(lines[view.up], "  ▲ 2 more")
     t.eq(view.down, nil, "the last routine shows")
     t.ok(text:find("review", 1, true), text)
     t.eq(view.page_up, 1)
-    t.eq(select(2, frame(13, 99)).top, 3, "the top stops at the last page")
-    t.eq(select(2, frame(13, 0)).top, 1)
-    lines, view = frame(13, 2)
+    t.eq(select(2, frame(15, 99)).top, 3, "the top stops at the last page")
+    t.eq(select(2, frame(15, 0)).top, 1)
+    lines, view = frame(15, 2)
     t.eq(lines[view.up], "  ▲ 1 more")
     t.eq(lines[view.down], "  ▼ 1 more")
     -- With room for all, the lines are the same as without a size.
@@ -199,6 +199,39 @@ return function(t, repo)
     for i, line in ipairs(lines) do lines[i] = line:gsub("\27%[[%d;?]*%a", "") end
     t.eq(lines[#lines - 1], "   ⇧⌘R  run     ⇧⌘P  Routines…")
     t.ok(lines[#lines]:find("^   ↑↓  scroll +● scheduler running $"), lines[#lines])
+  end)
+
+  t.test("the first line of the prompt", function()
+    local d = { now = now, tz = "UTC", runs = {}, status = {}, routines = {
+      { name = "inbox", prompt = "\n  /triage the\tinbox  \nthen draft replies", projects = P },
+      { name = "long", prompt = string.rep("word ", 40), projects = P } } }
+    local lines, text = render(d, 60)
+    t.ok(text:find("▍    › /triage the inbox\n", 1, true), text)
+    for _, line in ipairs(lines) do
+      if line:find("› word", 1, true) then t.ok(line:find("…$") and screen.width(line) <= 60, line) end
+    end
+  end)
+
+  t.test("the order by next start keeps the colors", function()
+    local d = {}
+    for k, v in pairs(data) do d[k] = v end
+    local function line_of(lines, text)
+      for _, line in ipairs(lines) do if line:find(text, 1, true) then return line end end
+    end
+    local by_file = screen.lines(data, 80)
+    d.order = "next"
+    local by_next = screen.lines(d, 80)
+    local plain = table.concat(by_next, "\n"):gsub("\27%[[%d;?]*%a", "")
+    local review, triage, deps, notes = plain:find("▍ 🔎 review", 1, true), plain:find("▍ 🧹 triage", 1, true),
+      plain:find("▍ 📦 deps", 1, true), plain:find("▍    release-notes", 1, true)
+    t.ok(review < triage and triage < deps and deps < notes, "next start first, then the file order: " .. plain)
+    t.eq(line_of(by_next, "🔎 review"):match("^  (.-)▍"), line_of(by_file, "🔎 review"):match("^  (.-)▍"),
+      "review keeps the color of its place in the file")
+    t.ok(plain:find(" O  by next start", 1, true), plain)
+    d.order = "file"
+    plain = table.concat(screen.lines(d, 80), "\n"):gsub("\27%[[%d;?]*%a", "")
+    t.ok(plain:find("▍ 🧹 triage", 1, true) < plain:find("▍ 🔎 review", 1, true), plain)
+    t.ok(plain:find(" O  in file order", 1, true), plain)
   end)
 
   t.test("a one-time start shows once and its time", function()

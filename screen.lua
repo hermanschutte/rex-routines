@@ -136,6 +136,8 @@ end
 --   status     of each routine, by name: the program status record of its tabs that matters most
 --   scheduler  true when a scheduler runs for these routines
 --   key        the key of Run Routine, or nil
+--   order      "next": the routines by their next start, and those without one after them; "file": as in the file;
+--              nil: as in the file, without the key that changes the order
 -- When the routines do not fit, the lines show the routines from number `top` on, and as many after it as fit.
 -- Then the second result holds the routine at the top, the screen rows of "▲ more" and "▼ more" (up and down, or
 -- nil), and the routine at the top one page up and one page down (page_up and page_down).
@@ -162,8 +164,15 @@ function M.lines(d, width, rows, top)
     local t = r.schedule and not r.paused and cron.next(cron.parse(r.schedule), d.now, c) or nil
     local st = d.status[r.name]
     if st and (st.state == "working" or st.state == "blocked") then running = running + 1 end
-    list[i] = { r = r, c = c, t = t, st = st }
+    list[i] = { r = r, c = c, t = t, st = st, n = i }
     if t and (first == nil or t < first.t) then first = list[i] end
+  end
+  if d.order == "next" then
+    table.sort(list, function(a, b)
+      if (a.t ~= nil) ~= (b.t ~= nil) then return a.t ~= nil end
+      if a.t ~= b.t then return a.t < b.t end
+      return a.n < b.n
+    end)
   end
 
   local stamp = core.date_text(d.now, default)
@@ -184,7 +193,8 @@ function M.lines(d, width, rows, top)
     lines = {}
     blocks[i] = lines
     local r = row.r
-    local color = FG[r.color or core.COLORS[(i - 1) % #core.COLORS + 1]]
+    -- The color of the routine's place in the file, so that it stays when the order changes.
+    local color = FG[r.color or core.COLORS[(row.n - 1) % #core.COLORS + 1]]
     local bar = paint(color, "▍")
     local icon = cut(r.icon or "", 8)
     local iw = math.max(2, M.width(icon))
@@ -223,6 +233,9 @@ function M.lines(d, width, rows, top)
       end
     end
     add(bar .. indent .. paint("2", cut(line, room)))
+    -- The first line of the prompt that has text, without control characters.
+    local prompt = ((r.prompt or ""):match("[^\n]*%S[^\n]*") or ""):gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    add(bar .. indent .. paint("2", cut("› " .. prompt, room)))
   end
 
   -- The lines under the routines. They start with an empty line. With scroll, they show the keys that scroll.
@@ -245,6 +258,7 @@ function M.lines(d, width, rows, top)
     end
     if d.key then chip(M.keycap(d.key), "run") end
     chip(M.keycap("shift+cmd+p"), "Routines…")
+    if d.order then chip("O", d.order == "next" and "by next start" or "in file order") end
     if scroll then chip("↑↓", "scroll") end
     local sched = d.scheduler and " ● scheduler running " or "○ no scheduler"
     pair(left, lw, paint(d.scheduler and DONE or "2", sched), M.width(sched))
