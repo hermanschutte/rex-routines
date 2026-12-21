@@ -182,7 +182,7 @@ function M.rename_run(o, old, new)
 end
 
 local KEYS = { name = true, prompt = true, projects = true, agent = true, schedule = true, tz = true, paused = true,
-  icon = true, color = true }
+  icon = true, color = true, replace = true }
 
 -- The colors of the routines view, in the order that routines without a color get them. They are the theme's own
 -- colors, so the view is readable in light and dark themes.
@@ -241,6 +241,7 @@ function M.check(r)
     if c == nil then return what .. err end
   end
   if r.paused ~= nil and type(r.paused) ~= "boolean" then return what .. "paused must be true or false" end
+  if r.replace ~= nil and type(r.replace) ~= "boolean" then return what .. "replace must be true or false" end
   if r.icon ~= nil and M.bad_icon(r.icon) then return what .. "the icon " .. M.bad_icon(r.icon) end
   if r.color ~= nil then
     local known = false
@@ -278,14 +279,45 @@ function M.command(r, folder, agent)
   return { "sh", "-c", script, "sh", folder, r.prompt, r.name }
 end
 
--- Opens a tab named tab that runs argv, in the session with that label (in any case) on this machine's server. It
--- creates the session when there is none. With focus false, the active tab of the session stays active. Returns the
--- session's ID.
-function M.open_tab(o, label, tab, argv, focus)
+-- The ID of the session with that label (in any case) on this machine's server, or nil.
+local function session_of(o, label)
   local session_id
   for _, x in ipairs((M.cli(o, nil, { "ls", "--json" }) or {}).sessions or {}) do
     if type(x.label) == "string" and x.label:lower() == label:lower() then session_id = x.session_id end
   end
+  return session_id
+end
+
+-- The tabs named tab in the session with that label whose agents are done: each pane of the tab reports a status, and
+-- every status is done. A tab with an agent that works, waits for you or failed stays, and so does a tab with a pane
+-- that reports nothing, such as a shell. Returns the IDs of the tabs.
+function M.done_tabs(o, label, tab)
+  local session_id = session_of(o, label)
+  if session_id == nil then return {} end
+  local done = {}
+  for _, w in ipairs((M.cli(o, nil, { "session", "inspect", session_id, "--json" }) or {}).windows or {}) do
+    if type(w.label) == "string" and w.label:lower() == tab:lower() then
+      local all, panes = true, 0
+      for _, layer in ipairs(w.layers or {}) do
+        for _, b in ipairs(layer.blocks or {}) do
+          panes = panes + 1
+          local st = M.cli(o, nil, { "block", "call", "-s", session_id, "-b", b.block_id, "program_status" }) or {}
+          local records = st.records or {}
+          if #records == 0 then all = false end
+          for _, record in ipairs(records) do all = all and record.state == "done" end
+        end
+      end
+      if all and panes > 0 then table.insert(done, w.window_id) end
+    end
+  end
+  return done
+end
+
+-- Opens a tab named tab that runs argv, in the session with that label (in any case) on this machine's server. It
+-- creates the session when there is none. With focus false, the active tab of the session stays active. Returns the
+-- session's ID.
+function M.open_tab(o, label, tab, argv, focus)
+  local session_id = session_of(o, label)
   local cmd
   if session_id == nil then
     cmd = { "new", label, "--window", tab, "--json", "--" }
@@ -312,7 +344,15 @@ function M.run(o, r, only, focus)
   end
   local session_id
   for _, p in ipairs(projects) do
+    -- With replace, the earlier tabs of the routine whose agents are done close after the new tab opens. Each one is
+    -- found before, so that the new tab is not one of them. When the statuses cannot be read, no tab closes.
+    local done = {}
+    if r.replace then
+      local ok, found = pcall(M.done_tabs, o, p.session, r.name)
+      if ok then done = found end
+    end
     session_id = M.open_tab(o, p.session, r.name, M.command(r, p.folder, o.agent), focus)
+    for _, id in ipairs(done) do pcall(M.cli, o, nil, { "window", "close", "-s", session_id, id }) end
   end
   return session_id
 end
