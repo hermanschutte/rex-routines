@@ -148,6 +148,11 @@ routine then shows:
   `by hand only`. A routine with one start shows `once`. A paused routine shows `paused`.
 - Its last start. `by hand` means that someone started it with Run Routine. The view knows only the starts
   since you installed the plugin.
+- The first line of its prompt, after `›`.
+
+The routines that start first come first. Routines without a next start, such as paused routines, come after them.
+Press `O` in the view to show the routines in the order of the routines file instead, and again to go back. The
+view remembers your choice. Each routine keeps its color in both orders.
 
 The status comes from the tabs of the routine: each tab in the routine's sessions whose label is the routine's
 name. It is one of these:

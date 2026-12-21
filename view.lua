@@ -95,11 +95,24 @@ end
 local data, failed
 local view = { top = 1 }
 
+-- The order of the routines: "next" (by next start) or "file". The O key changes it, and the file view-order keeps it
+-- for the next view.
+local ORDER = o.state_dir .. "/view-order"
+local order = "next"
+do
+  local f = io.open(ORDER, "r")
+  if f then
+    if f:read("*l") == "file" then order = "file" end
+    f:close()
+  end
+end
+
 local function frame()
   if data == nil and failed == nil then return end
   local rows, cols = size()
   local ok, lines, shown = pcall(function()
     if failed then error(failed, 0) end
+    data.order = order
     return screen.lines(data, cols, rows, view.top)
   end)
   if ok then view = shown else lines = { "", "  " .. tostring(lines) } end
@@ -133,8 +146,8 @@ local function draw()
 end
 
 -- The keys of the tab: ↑ and ↓ move one routine, Page Up and Page Down one page, Home and End to the first and the
--- last. The mouse wheel moves one routine, and a click on "▲ more" or "▼ more" one page. A piece of input can end in
--- the middle of a key, so the rest waits for the next piece.
+-- last. The mouse wheel moves one routine, and a click on "▲ more" or "▼ more" one page. O changes the order, and goes
+-- to the first routine. A piece of input can end in the middle of a key, so the rest waits for the next piece.
 local MOVES = { ["\27[A"] = -1, ["\27OA"] = -1, ["\27[B"] = 1, ["\27OB"] = 1 }
 local PAGES = { ["\27[5~"] = "page_up", ["\27[6~"] = "page_down" }
 local ENDS = { ["\27[H"] = 1, ["\27OH"] = 1, ["\27[1~"] = 1, ["\27[F"] = math.huge, ["\27OF"] = math.huge,
@@ -158,6 +171,14 @@ local function keys(piece)
       top = view[PAGES[key]] or top
     elseif ENDS[key] then
       top = ENDS[key]
+    elseif key == "o" or key == "O" then
+      order = order == "next" and "file" or "next"
+      local f = io.open(ORDER, "w")
+      if f then
+        f:write(order, "\n")
+        f:close()
+      end
+      top, moved = 1, true
     else
       local b, row, kind = key:match("^\27%[<(%d+);%d+;(%d+)([Mm])$")
       b, row = tonumber(b), tonumber(row)

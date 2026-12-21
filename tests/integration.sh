@@ -240,6 +240,9 @@ M block call -s routines -b "$view_block" resize '{"columns":80,"rows":10}' >/de
 if wait_for 10 view_has "▼" && view_has "↑↓  scroll"; then ok "in a small tab, the routines scroll"; else fail "small: $(M capture -s routines -w Routines 2>&1)"; fi
 M block call -s routines -b "$view_block" write '{"data":"\u001b[B"}' >/dev/null
 if wait_for 5 view_has "▲ 1 more"; then ok "↓ moves one routine"; else fail "after ↓: $(M capture -s routines -w Routines 2>&1)"; fi
+M block call -s routines -b "$view_block" write '{"data":"o"}' >/dev/null
+if wait_for 5 view_has "in file order" && [ "$(cat "$ms/view-order" 2>/dev/null)" = file ]; then
+  ok "O changes the order, and the view keeps it"; else fail "order: $(M capture -s routines -w Routines 2>&1)"; fi
 
 echo "== host mode: c keeps nothing and runs everything on m"
 if [ ! -e "$tmp/c/xdg/rex-routines/scheduler.pid" ]; then ok "c runs no scheduler"; else fail "c started a scheduler"; fi
