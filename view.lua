@@ -1,9 +1,13 @@
 -- The routines view. Show Routines runs it in a tab:
 --
---   rex do view.lua --args '{"file": ..., "state_dir": ..., "rex": ..., "tz": ..., "key": ..., "loaded": ...}'
+--   rex do view.lua --args '{"file": ..., "state_dir": ..., "rex": ..., "tz": ..., "key": ..., "loaded": ...,
+--                            "keys": ..., "block": ...}'
 --
 -- Every 5 seconds it draws each routine with its schedule, its next and last start, and the status of the agents in
 -- its tabs. Agents report that status to Rex themselves (Claude Code does), and Rex keeps it for each terminal.
+--
+-- The script runs in the Rex server, not in the tab. A shell in the tab (VIEW in init.lua) gives it the tab's block,
+-- and sends the keys of the tab to the FIFO `keys`. When the routines do not fit, they scroll.
 
 -- The folder of this file. Standard Lua puts "@" before the path; Rex does not.
 local here = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.-)[^/]*$")
@@ -14,11 +18,22 @@ local screen = assert(loadfile(here .. "screen.lua"))(core, clock, cron)
 
 local o = core.options(rex.args)
 
--- The rows and columns of this tab.
+-- The rows and columns of this tab, from its block. The block's session comes from `rex whoami`, and again when the
+-- tab moves to another session.
+local session
 local function size()
-  local r = rex.exec({ "sh", "-c", "stty size </dev/tty" })
-  local rows, cols = (r and r.ok and r.stdout or ""):match("(%d+) (%d+)")
-  return tonumber(rows) or 24, tonumber(cols) or 80
+  local block = o.block
+  if type(block) ~= "string" or block == "" then return 24, 80 end
+  for _ = 1, 2 do
+    if session then
+      local s = rex.call("block.method", { session_id = session, block_id = block, method = "size" })
+      if type(s) == "table" and tonumber(s.rows) and tonumber(s.columns) then return s.rows, s.columns end
+    end
+    local r = rex.exec({ o.rex, "--autostart=false", "whoami", "--json" }, { env = { REX_BLOCK = block }, timeout = 10 })
+    local ok, me = pcall(rex.json.decode, r and r.ok and r.stdout or "")
+    session = ok and type(me) == "table" and me.session_id or nil
+  end
+  return 24, 80
 end
 
 local function scheduler_runs()
@@ -75,23 +90,19 @@ local function heartbeat()
   os.rename(file .. ".tmp", file)
 end
 
-local function draw()
-  if rex.call("server.status") == nil then
-    io.write("\27[?25h")
-    io.flush()
-    rex.stop(0)
-    return
-  end
-  heartbeat()
+-- What the last draw read: the data of the screen, or the error. And the routine at the top, with the screen rows of
+-- "▲ more" and "▼ more", from the last frame.
+local data, failed
+local view = { top = 1 }
+
+local function frame()
+  if data == nil and failed == nil then return end
   local rows, cols = size()
-  local ok, lines = pcall(function()
-    local routines = core.read(o.file)
-    local err = core.check_all(routines)
-    if err then error(o.file .. ": " .. err, 0) end
-    return screen.lines({ now = os.time(), tz = o.tz, routines = routines, runs = core.read_runs(o.state_dir),
-      status = statuses(routines), scheduler = scheduler_runs(), key = o.key }, cols)
+  local ok, lines, shown = pcall(function()
+    if failed then error(failed, 0) end
+    return screen.lines(data, cols, rows, view.top)
   end)
-  if not ok then lines = { "", "  " .. tostring(lines) } end
+  if ok then view = shown else lines = { "", "  " .. tostring(lines) } end
   -- Draw over the last frame without clearing it first, so the view does not flicker.
   local out = { "\27[?25l\27[H" }
   for i = 1, math.min(#lines, rows) do
@@ -102,7 +113,76 @@ local function draw()
   io.flush()
 end
 
+local function draw()
+  if rex.call("server.status") == nil then
+    io.write("\27[?1000l\27[?1006l\27[?25h")
+    io.flush()
+    rex.stop(0)
+    return
+  end
+  heartbeat()
+  local ok, d = pcall(function()
+    local routines = core.read(o.file)
+    local err = core.check_all(routines)
+    if err then error(o.file .. ": " .. err, 0) end
+    return { now = os.time(), tz = o.tz, routines = routines, runs = core.read_runs(o.state_dir),
+      status = statuses(routines), scheduler = scheduler_runs(), key = o.key }
+  end)
+  if ok then data, failed = d, nil else data, failed = nil, d end
+  frame()
+end
+
+-- The keys of the tab: ↑ and ↓ move one routine, Page Up and Page Down one page, Home and End to the first and the
+-- last. The mouse wheel moves one routine, and a click on "▲ more" or "▼ more" one page. A piece of input can end in
+-- the middle of a key, so the rest waits for the next piece.
+local MOVES = { ["\27[A"] = -1, ["\27OA"] = -1, ["\27[B"] = 1, ["\27OB"] = 1 }
+local PAGES = { ["\27[5~"] = "page_up", ["\27[6~"] = "page_down" }
+local ENDS = { ["\27[H"] = 1, ["\27OH"] = 1, ["\27[1~"] = 1, ["\27[F"] = math.huge, ["\27OF"] = math.huge,
+  ["\27[4~"] = math.huge }
+local pending = ""
+local function keys(piece)
+  pending = pending .. piece
+  local moved = false
+  while pending ~= "" do
+    local key = pending:match("^\27%[<%d+;%d+;%d+[Mm]") or pending:match("^\27[%[O][%d;]*[%a~]")
+    if key == nil then
+      -- The start of a key that the next piece completes.
+      if pending:match("^\27[%[O]?<?[%d;]*$") then break end
+      key = pending:match("^[%z\1-\127\192-\255][\128-\191]*") or pending:sub(1, 1)
+    end
+    pending = pending:sub(#key + 1)
+    local top = view.top
+    if MOVES[key] then
+      top = top + MOVES[key]
+    elseif PAGES[key] then
+      top = view[PAGES[key]] or top
+    elseif ENDS[key] then
+      top = ENDS[key]
+    else
+      local b, row, kind = key:match("^\27%[<(%d+);%d+;(%d+)([Mm])$")
+      b, row = tonumber(b), tonumber(row)
+      if b and b >= 64 and b < 128 then
+        top = top + (b % 4 == 0 and -1 or b % 4 == 1 and 1 or 0)
+      elseif b and kind == "M" and b % 4 == 0 and b < 32 then
+        if row == view.up then top = view.page_up or top end
+        if row == view.down then top = view.page_down or top end
+      end
+    end
+    if top ~= view.top then
+      view.top = top
+      moved = true
+    end
+  end
+  if moved then frame() end
+end
+
 rex.exec({ "sh", "-c", 'mkdir -p "$1" && chmod 700 "$1"', "sh", o.state_dir })
+if type(o.keys) == "string" then
+  -- Mouse reports for the wheel and clicks, as SGR codes. The reader of the FIFO outlives this script's top level,
+  -- and stops when the shell in the tab closes the FIFO.
+  io.write("\27[?1000h\27[?1006h")
+  rex.exec.start({ "cat", o.keys }, { detach = true, stdout = keys })
+end
 -- The first frame comes after `rex do` writes that a timer runs, so it covers that line.
 rex.after(0.2, draw)
 rex.every(5, draw)

@@ -201,6 +201,12 @@ check "reload the config for the view" M config reload
 check "show the routines after the reload" M do show_routines
 if [ "$(routines_tabs)" = 1 ] && [ "$(routines_tab)" != "$before" ] && wait_for 15 view_has "scheduler running"; then
   ok "after a reload, Show Routines replaces the view"; else fail "after reload: $(routines_tabs) tabs; before $before, now $(routines_tab)"; fi
+if wait_for 5 sh -c "[ \"\$(ls '$ms' | grep -c '^keys\.')\" = 1 ]"; then ok "the old view removed its FIFO"; else fail "FIFOs: $(ls "$ms")"; fi
+view_block=$(M window ls -s routines --json | tr -d ' \n' | grep -oE '"label":"Routines","focused_block_id":"[^"]*"' | sed 's/.*:"//; s/"$//')
+M block call -s routines -b "$view_block" resize '{"columns":80,"rows":10}' >/dev/null
+if wait_for 10 view_has "▼" && view_has "↑↓  scroll"; then ok "in a small tab, the routines scroll"; else fail "small: $(M capture -s routines -w Routines 2>&1)"; fi
+M block call -s routines -b "$view_block" write '{"data":"\u001b[B"}' >/dev/null
+if wait_for 5 view_has "▲ 1 more"; then ok "↓ moves one routine"; else fail "after ↓: $(M capture -s routines -w Routines 2>&1)"; fi
 
 echo "== host mode: c keeps nothing and runs everything on m"
 if [ ! -e "$tmp/c/xdg/rex-routines/scheduler.pid" ]; then ok "c runs no scheduler"; else fail "c started a scheduler"; fi

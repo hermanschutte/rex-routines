@@ -128,7 +128,7 @@ function M.keycap(key)
     .. (mods.shift and "⇧" or "") .. ((mods.cmd or mods.command or mods.super) and "⌘" or "") .. last:upper()
 end
 
--- The lines of the view for a terminal `width` columns wide. d holds:
+-- The lines of the view for a terminal `width` columns wide and `rows` high (nil: as many as it needs). d holds:
 --   now        the time
 --   tz         the time zone of schedules without their own (nil: the server's)
 --   routines   the routines
@@ -136,10 +136,15 @@ end
 --   status     of each routine, by name: the program status record of its tabs that matters most
 --   scheduler  true when a scheduler runs for these routines
 --   key        the key of Run Routine, or nil
-function M.lines(d, width)
+-- When the routines do not fit, the lines show the routines from number `top` on, and as many after it as fit.
+-- Then the second result holds the routine at the top, the screen rows of "▲ more" and "▼ more" (up and down, or
+-- nil), and the routine at the top one page up and one page down (page_up and page_down).
+function M.lines(d, width, rows, top)
   local default = clock.get(d.tz) or clock.get(nil)
   local inner = width - 4
-  local lines = {}
+  -- The lines above the routines, then the lines of each routine. Each routine starts with an empty line.
+  local head, blocks = {}, {}
+  local lines = head
   local function add(text) table.insert(lines, "  " .. text) end
   -- Left and right text on one line, or on two when they do not fit. lw and rw are their widths without the colors.
   local function pair(left, lw, right, rw)
@@ -151,14 +156,14 @@ function M.lines(d, width)
     end
   end
 
-  local rows, running, first = {}, 0, nil
+  local list, running, first = {}, 0, nil
   for i, r in ipairs(d.routines) do
     local c = (r.tz and clock.get(r.tz)) or default
     local t = r.schedule and not r.paused and cron.next(cron.parse(r.schedule), d.now, c) or nil
     local st = d.status[r.name]
     if st and (st.state == "working" or st.state == "blocked") then running = running + 1 end
-    rows[i] = { r = r, c = c, t = t, st = st }
-    if t and (first == nil or t < first.t) then first = rows[i] end
+    list[i] = { r = r, c = c, t = t, st = st }
+    if t and (first == nil or t < first.t) then first = list[i] end
   end
 
   local stamp = core.date_text(d.now, default)
@@ -170,12 +175,14 @@ function M.lines(d, width)
   end
   add(paint("2", cut(summary, inner)))
   add(paint("2", string.rep("─", inner)))
-  if #rows == 0 then
+  if #list == 0 then
     add("")
     add("No routines yet. Add one with Add Routine…")
   end
 
-  for i, row in ipairs(rows) do
+  for i, row in ipairs(list) do
+    lines = {}
+    blocks[i] = lines
     local r = row.r
     local color = FG[r.color or core.COLORS[(i - 1) % #core.COLORS + 1]]
     local bar = paint(color, "▍")
@@ -218,21 +225,86 @@ function M.lines(d, width)
     add(bar .. indent .. paint("2", cut(line, room)))
   end
 
-  add("")
-  add(paint("2", string.rep("─", inner)))
-  -- Key chips: the key of Run Routine, then the command palette, which has every action under "Routines".
-  local left, lw = "", 0
-  local function chip(key, label)
-    local cap = " " .. key .. " "
-    left = left .. (lw > 0 and "    " or "") .. paint(CHIP, cap) .. " " .. paint("2", label)
-    lw = lw + (lw > 0 and 4 or 0) + M.width(cap) + 1 + M.width(label)
+  -- The lines under the routines. They start with an empty line. With scroll, they show the keys that scroll.
+  local function foot(scroll)
+    lines = {}
+    add("")
+    add(paint("2", string.rep("─", inner)))
+    -- Key chips: the key of Run Routine, then the command palette, which has every action under "Routines". A chip
+    -- that does not fit starts a new line.
+    local left, lw = "", 0
+    local function chip(key, label)
+      local cap = " " .. key .. " "
+      local w = M.width(cap) + 1 + M.width(label)
+      if lw > 0 and lw + 4 + w > inner then
+        add(left)
+        left, lw = "", 0
+      end
+      left = left .. (lw > 0 and "    " or "") .. paint(CHIP, cap) .. " " .. paint("2", label)
+      lw = lw + (lw > 0 and 4 or 0) + w
+    end
+    if d.key then chip(M.keycap(d.key), "run") end
+    chip(M.keycap("shift+cmd+p"), "Routines…")
+    if scroll then chip("↑↓", "scroll") end
+    local sched = d.scheduler and " ● scheduler running " or "○ no scheduler"
+    pair(left, lw, paint(d.scheduler and DONE or "2", sched), M.width(sched))
+    return lines
   end
-  if d.key then chip(M.keycap(d.key), "run") end
-  chip(M.keycap("shift+cmd+p"), "Routines…")
-  local sched = d.scheduler and " ● scheduler running " or "○ no scheduler"
-  pair(left, lw, paint(d.scheduler and DONE or "2", sched), M.width(sched))
-  for i, line in ipairs(lines) do lines[i] = clip(line, width) end
-  return lines
+
+  local out, view = {}, { top = 1 }
+  local function put(src, from, to)
+    for i = from or 1, to or #src do table.insert(out, src[i]) end
+  end
+  local all, f = #head, foot(false)
+  for _, b in ipairs(blocks) do all = all + #b end
+  put(head)
+  if rows == nil or #blocks == 0 or all + #f <= rows then
+    for _, b in ipairs(blocks) do put(b) end
+    put(f)
+  else
+    f = foot(true)
+    local room = rows - #head - #f
+    -- The last routine that fits in the room from routine i on, and at least routine i.
+    local function last(i)
+      local used, k = 0, i - 1
+      while k < #blocks and used + #blocks[k + 1] <= room do
+        k = k + 1
+        used = used + #blocks[k]
+      end
+      return math.max(k, i)
+    end
+    local max = #blocks
+    while max > 1 and last(max - 1) == #blocks do max = max - 1 end
+    top = math.min(math.max(top or 1, 1), max)
+    local k = last(top)
+    view = { top = top, page_up = top, page_down = math.min(k + 1, max) }
+    for i = 1, top - 1 do
+      if last(i) >= top - 1 then
+        view.page_up = i
+        break
+      end
+    end
+    -- "▲ more" and "▼ more" take the place of the empty lines above the routines and above the keys.
+    for i = top, k do
+      local b = blocks[i]
+      if i == top and top > 1 then
+        table.insert(out, "  " .. paint("2", "▲ " .. (top - 1) .. " more"))
+        view.up = #out
+        put(b, 2)
+      else
+        put(b)
+      end
+    end
+    if k < #blocks then
+      table.insert(out, "  " .. paint("2", "▼ " .. (#blocks - k) .. " more"))
+      view.down = #out
+      put(f, 2)
+    else
+      put(f)
+    end
+  end
+  for i, line in ipairs(out) do out[i] = clip(line, width) end
+  return out, view
 end
 
 return M
