@@ -126,7 +126,7 @@ To change a routine later:
 
 | Action | What it does |
 | --- | --- |
-| **Edit Routine…** | Changes the name, the projects, the first prompt, the schedule, the icon or the color of a routine. Pick the routine, then what to change. Each item shows its current value. |
+| **Edit Routine…** | Changes the name, the projects, the first prompt, the schedule, the icon or the color of a routine, or turns **Replace Done Tabs** on or off. Pick the routine, then what to change. Each item shows its current value. |
 | **Schedule Routine…** | Gives a routine a schedule, or changes it. An empty schedule removes it. |
 | **Pause or Resume Routine…** | Stops the schedule of a routine, or starts it again. You can still start the routine yourself. |
 | **Delete Routine…** | Removes a routine. The tabs it started keep running. |
@@ -204,6 +204,7 @@ The scheduler and the view read it again each time, so you do not need a reload.
 | `agent` | the `agent` option | The command that runs in each tab. See [Agents](#agents). |
 | `paused` | `false` | `true` stops the schedule. You can still start the routine yourself. |
 | `icon` | none | An emoji or a short text before the name in the routines view. |
+| `replace` | `false` | `true` closes the routine's earlier tabs when it starts again, if their agents are done. A tab whose agent works, waits for you or failed stays, and so does a tab with a pane that reports no status, such as a shell. With Claude Code, a closed session opens again with `claude --resume`. |
 | `color` | by place | The color of the routine in the routines view: `yellow`, `blue`, `cyan`, `green`, `magenta` or `red`. These are the colors of your terminal theme, so they look right in dark and light themes. |
 
 A routine starts the agent in a new tab each time. It does not close earlier tabs or wait for the agent to finish.
@@ -345,8 +346,8 @@ iPhone and the iPad, you see only the routines of the machine whose session you 
 | Action | Arguments | |
 | --- | --- | --- |
 | `run_routine` | `name`, `project` | Run Routine…: start a routine. `project` is the session of one project, or `*` for all. |
-| `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent`, `icon`, `color`, `paused` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
-| `edit_routine` | `name`, `new_name`, `projects`, `prompt`, `schedule`, `tz`, `icon`, `color` | Edit Routine…: change the fields that the arguments give. Without one, it asks which field to change. An empty `schedule`, `tz`, `icon` or `color` removes it. |
+| `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent`, `icon`, `color`, `paused`, `replace` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
+| `edit_routine` | `name`, `new_name`, `projects`, `prompt`, `schedule`, `tz`, `icon`, `color`, `replace` | Edit Routine…: change the fields that the arguments give. Without one, it asks which field to change. An empty `schedule`, `tz`, `icon` or `color` removes it. |
 | `delete_routine` | `name` | Delete Routine…. The tabs it started keep running. |
 | `schedule_routine` | `name`, `schedule`, `tz` | Schedule Routine…: give a routine a schedule, or change it. An empty `schedule` removes it. |
 | `pause_routine` | `name`, `paused` | Pause or Resume Routine…: without `paused`, it changes the routine to the other state. |

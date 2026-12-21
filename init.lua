@@ -219,6 +219,7 @@ local function add_local(o, args)
     color = args.color ~= "" and args.color or nil,
     schedule = args.schedule ~= "" and args.schedule or nil,
     tz = args.tz ~= "" and args.tz or nil,
+    replace = args.replace or nil,
   }
   -- A routine without a schedule has nothing to pause.
   if r.schedule ~= nil and args.paused then r.paused = true end
@@ -256,6 +257,7 @@ local function change_fields(r, args)
   if args.tz ~= nil then r.tz = args.tz ~= "" and args.tz or nil end
   if args.icon ~= nil then r.icon = args.icon ~= "" and args.icon or nil end
   if args.color ~= nil then r.color = args.color ~= "" and args.color or nil end
+  if args.replace ~= nil then r.replace = args.replace or nil end
 end
 
 local function edit_local(o, args)
@@ -596,7 +598,8 @@ function M.setup(opts)
     description = "Add a routine: a name, its projects, a first prompt and, if you like, a schedule and an icon.",
     keywords    = "routine agent claude prompt new schedule cron host machine",
     args        = { name = "string?", projects = "array?", prompt = "string?", schedule = "string?", tz = "string?",
-                    agent = "string?", icon = "string?", color = "string?", paused = "boolean?", host = "string?" },
+                    agent = "string?", icon = "string?", color = "string?", paused = "boolean?", host = "string?",
+                    replace = "boolean?" },
     run         = function(ctx, args)
       -- Each answer that the arguments leave out is asked. The host, the schedule and the icon are asked only when
       -- something else was.
@@ -639,7 +642,8 @@ function M.setup(opts)
       end
 
       return perform(place, "add_routine", { name = name, projects = projects, prompt = prompt, schedule = schedule,
-        tz = args.tz, agent = args.agent, icon = icon, color = args.color, paused = args.paused }, add_local)
+        tz = args.tz, agent = args.agent, icon = icon, color = args.color, paused = args.paused, replace = args.replace },
+        add_local)
     end,
   }
 
@@ -648,13 +652,13 @@ function M.setup(opts)
     title       = "Edit Routine…",
     category    = "Routines",
     description = "Change a routine: its name, machine, projects, first prompt, schedule, icon or color.",
-    keywords    = "routine change rename edit icon emoji color prompt projects schedule host machine move",
+    keywords    = "routine change rename edit icon emoji color prompt projects schedule host machine move replace",
     args        = { name = "string?", new_name = "string?", projects = "array?", prompt = "string?",
                     schedule = "string?", tz = "string?", icon = "string?", color = "string?", host = "string?",
-                    new_host = "string?" },
+                    new_host = "string?", replace = "boolean?" },
     run         = function(ctx, args)
       local changes = { new_name = args.new_name, projects = args.projects, prompt = args.prompt,
-        schedule = args.schedule, tz = args.tz, icon = args.icon, color = args.color }
+        schedule = args.schedule, tz = args.tz, icon = args.icon, color = args.color, replace = args.replace }
       local name, place, to = args.name, named_place(args), args.new_host and place_of(args.new_host)
       local asks = next(changes) == nil and to == nil
       -- What the arguments leave out is asked: the routine, then one field and its new value. A move needs the routine.
@@ -675,6 +679,8 @@ function M.setup(opts)
               subtitle = r.schedule and (core.words(r.schedule) or r.schedule) or "by hand only" },
             { id = "icon", title = "Icon", subtitle = r.icon or "none", icon = "star" },
             { id = "color", title = "Color", subtitle = r.color or "by place", icon = "gear" },
+            { id = "replace", title = "Replace Done Tabs", icon = "terminal",
+              subtitle = r.replace and "on: a new start closes the earlier tabs whose agents are done" or "off" },
           }
           if #places > 1 then
             table.insert(fields, 2, { id = "host", title = "Run On", subtitle = place.title, icon = "server" })
@@ -717,6 +723,8 @@ function M.setup(opts)
               placeholder = SCHEDULE_HINT }, bad_schedule)
           elseif field == "icon" then
             changes.icon = choose_icon(r.name, r.icon)
+          elseif field == "replace" then
+            changes.replace = not r.replace
           else
             changes.color = choose_color(r.name)
           end

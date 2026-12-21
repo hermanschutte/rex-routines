@@ -106,6 +106,32 @@ refuse "an unknown project" "t1 has no project gamma" M do run_routine --args '{
 refuse "an unknown routine" "No routine named nope" M do run_routine --args '{"name":"nope","project":"*"}'
 refuse "without answers and without an app, the questions fail" "No answer" M do --timeout 20s run_routine
 
+echo "== replace on m"
+# Agents that say they are done (rd, rk) or that they work (rw). rd and rw have replace, rk has not.
+M do add_routine --args - >/dev/null <<'EOF' && ok "add rd" || fail "add rd"
+{"name":"rd","prompt":"p","replace":true,"projects":[{"session":"rs","folder":"/"}],
+ "agent":"sh -c 'printf \"\\033]7501;state=done\\033\\\\\"; exec sleep 600' sh {prompt}"}
+EOF
+M do add_routine --args - >/dev/null <<'EOF' && ok "add rw" || fail "add rw"
+{"name":"rw","prompt":"p","replace":true,"projects":[{"session":"rs","folder":"/"}],
+ "agent":"sh -c 'printf \"\\033]7501;state=working\\033\\\\\"; exec sleep 600' sh {prompt}"}
+EOF
+M do add_routine --args - >/dev/null <<'EOF' && ok "add rk" || fail "add rk"
+{"name":"rk","prompt":"p","projects":[{"session":"rs","folder":"/"}],
+ "agent":"sh -c 'printf \"\\033]7501;state=done\\033\\\\\"; exec sleep 600' sh {prompt}"}
+EOF
+tabs() { M window ls -s rs --json | tr -d ' \n' | grep -o "\"label\":\"$1\"" | wc -l | tr -d ' '; }
+for r in rd rw rk; do check "start $r" M do run_routine --args "{\"name\":\"$r\"}"; done
+first=$(M window ls -s rs --json | tr -d ' \n' | grep -oE '"window_id":"[^"]*","label":"rd"')
+sleep 2
+for r in rd rw rk; do check "start $r again" M do run_routine --args "{\"name\":\"$r\"}"; done
+if [ "$(tabs rd)" = 1 ] && ! M window ls -s rs --json | tr -d ' \n' | grep -qF "$first"; then
+  ok "the new start of rd closes the tab whose agent is done"; else fail "rd tabs: $(M window ls -s rs)"; fi
+if [ "$(tabs rw)" = 2 ]; then ok "a tab whose agent works stays"; else fail "rw tabs: $(M window ls -s rs)"; fi
+if [ "$(tabs rk)" = 2 ]; then ok "without replace, the done tab stays"; else fail "rk tabs: $(M window ls -s rs)"; fi
+for r in rd rw rk; do M do delete_routine --args "{\"name\":\"$r\"}" >/dev/null; done
+M kill rs >/dev/null 2>&1 || true
+
 echo "== the scheduler on m"
 if [ "$(schedulers "$m")" = 1 ]; then ok "one scheduler runs"; else fail "schedulers: $(schedulers "$m")"; fi
 if grep -qF "time zone Africa/Johannesburg" "$ms/scheduler.log"; then ok "it logs its start"; else fail "log: $(cat "$ms/scheduler.log")"; fi
