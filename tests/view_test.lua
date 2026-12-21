@@ -163,6 +163,44 @@ return function(t, repo)
     for _, line in ipairs(lines) do t.ok(screen.width(line) <= 80, "too wide: " .. line) end
   end)
 
+  t.test("routines that do not fit scroll one routine at a time", function()
+    -- The screen in `rows` rows from routine `top` on, without its colors.
+    local function frame(rows, top)
+      local lines, view = screen.lines(data, 80, rows, top)
+      for i, line in ipairs(lines) do lines[i] = line:gsub("\27%[[%d;?]*%a", "") end
+      return lines, view, table.concat(lines, "\n")
+    end
+    local lines, view, text = frame(13, 1)
+    t.ok(#lines <= 13, #lines .. " lines")
+    t.eq(view.top, 1)
+    t.eq(view.up, nil)
+    t.eq(lines[view.down], "  ▼ 2 more")
+    t.ok(text:find("deps", 1, true) and not text:find("release-notes", 1, true), text)
+    t.ok(lines[#lines]:find("↑↓  scroll", 1, true), "the keys that scroll: " .. lines[#lines])
+    lines, view, text = frame(13, view.page_down)
+    t.eq(view.top, 3, "a page down")
+    t.eq(lines[view.up], "  ▲ 2 more")
+    t.eq(view.down, nil, "the last routine shows")
+    t.ok(text:find("review", 1, true), text)
+    t.eq(view.page_up, 1)
+    t.eq(select(2, frame(13, 99)).top, 3, "the top stops at the last page")
+    t.eq(select(2, frame(13, 0)).top, 1)
+    lines, view = frame(13, 2)
+    t.eq(lines[view.up], "  ▲ 1 more")
+    t.eq(lines[view.down], "  ▼ 1 more")
+    -- With room for all, the lines are the same as without a size.
+    local all = screen.lines(data, 80)
+    local fit, v = screen.lines(data, 80, #all, 3)
+    t.eq(table.concat(fit, "\n"), table.concat(all, "\n"))
+    t.eq(v.top, 1)
+    t.eq(v.down, nil)
+    -- In a narrow tab the keys that scroll go to a line of their own.
+    lines = screen.lines(data, 40, 20, 1)
+    for i, line in ipairs(lines) do lines[i] = line:gsub("\27%[[%d;?]*%a", "") end
+    t.eq(lines[#lines - 1], "   ⇧⌘R  run     ⇧⌘P  Routines…")
+    t.ok(lines[#lines]:find("^   ↑↓  scroll +● scheduler running $"), lines[#lines])
+  end)
+
   t.test("a one-time start shows once and its time", function()
     local d = { now = now, tz = "UTC", routines = {
       { name = "check", icon = "🔔", prompt = "x", projects = P, schedule = "2026-12-21 07:07" } }, runs = {}, status = {} }

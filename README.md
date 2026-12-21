@@ -166,6 +166,19 @@ the tabs that the routine opens after that.
 
 At the bottom, the view shows key hints, and whether the scheduler runs on the view's server.
 
+When the routines do not fit in the tab, the view shows `▲ 2 more` above them and `▼ 5 more` below them, and
+`↑↓ scroll` at the bottom. To scroll:
+
+| Input | Moves |
+| --- | --- |
+| Mouse wheel or trackpad | One routine |
+| `↑` and `↓`, also the arrows of the key bar on iPhone and iPad | One routine |
+| `Page Up` and `Page Down`, or a click or tap on `▲ more` or `▼ more` | One page |
+| `Home` and `End` | To the first or the last routine |
+
+The view turns on mouse reports in its tab, so a drag there does not select text. To copy text from the view, use
+**Enter Copy Mode**.
+
 To open the view with a key, add this line after `setup{}`:
 
 ```lua

@@ -164,6 +164,21 @@ local function run_local(o, args)
   return { session_id = session_id }
 end
 
+-- The shell in the tab of the routines view. view.lua runs in the Rex server, so it cannot read the tab itself. This
+-- shell gives it the tab's block (REX_BLOCK), and sends what you type in the tab, and the mouse reports, to the FIFO
+-- $1, which the view reads. Ctrl-C still stops the view.
+local VIEW = [[
+fifo=$1 rex=$2 script=$3 args=$4
+rm -f "$fifo" && mkfifo -m 600 "$fifo" || exit 1
+trap 'rm -f "$fifo"; exit' HUP INT TERM
+stty -icanon -echo
+cat </dev/tty >"$fifo" &
+reader=$!
+"$rex" --autostart=false do "$script" --args "${args%?},\"block\":\"$REX_BLOCK\"}"
+kill "$reader" 2>/dev/null
+rm -f "$fifo"
+]]
+
 -- Opens the routines view (view.lua) in the tab Routines of the session routines. When the view there runs and
 -- started with this config load, it focuses that tab. Otherwise it opens a new view and closes the old tabs, so that
 -- the view uses the current options and code.
@@ -190,10 +205,12 @@ local function show_local(o)
     core.cli(o, nil, { "window", "focus", "-s", session_id, old[#old] })
     return { session_id = session_id }
   end
+  -- Each view has its own FIFO, because the old view stops only after the new one starts.
+  local fifo = string.format("%s/keys.%d.%d", o.state_dir, os.time(), math.random(0, 999999))
   local args = assert(rex.json.encode({ file = o.file, state_dir = o.state_dir, rex = o.rex, tz = o.tz, key = o.key,
-    loaded = o.loaded }))
+    loaded = o.loaded, keys = fifo }))
   local result = { session_id = core.open_tab(o, "routines", "Routines",
-    { o.rex, "--autostart=false", "do", here .. "view.lua", "--args", args }, true) }
+    { "sh", "-c", VIEW, "sh", fifo, o.rex, here .. "view.lua", args }, true) }
   for _, id in ipairs(old) do core.cli(o, nil, { "window", "close", "-s", session_id, id }) end
   return result
 end
