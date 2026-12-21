@@ -176,6 +176,13 @@ rm "$m/no-setup"
 check "reload with setup{} again" M config reload
 if wait_for 10 sh -c "[ \"\$(ps -eo args | grep -F -- '$m/config/rex-routines/scheduler.lua' | grep -v grep | wc -l | tr -d ' ')\" = 1 ]"; then
   ok "and one scheduler runs again"; else fail "$(schedulers "$m") schedulers"; fi
+if grep -qxE 'running: [0-9]+ timers?; Ctrl-C to stop|Error: interrupted' "$ms/scheduler.log"; then
+  fail "the log has lines of the rex CLI: $(cat "$ms/scheduler.log")"
+elif ls "$ms"/stderr.* >/dev/null 2>&1; then
+  fail "a filter left its pipe: $(ls "$ms")"
+else
+  ok "after the reloads, the log has no lines of the rex CLI"
+fi
 M do add_routine --args "{\"name\":\"t5\",\"prompt\":\"p\",\"projects\":[\"$m/a\"]}" >/dev/null 2>&1 & a1=$!
 M do add_routine --args "{\"name\":\"t6\",\"prompt\":\"p\",\"projects\":[\"$m/b\"]}" >/dev/null 2>&1 & a2=$!
 wait $a1 $a2 || true
