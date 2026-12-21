@@ -298,16 +298,19 @@ function M.lines(d, width, rows, top)
         break
       end
     end
-    -- "▲ more" and "▼ more" take the place of the empty lines above the routines and above the keys.
+    -- "▲ more" and "▼ more" take the place of the empty lines above the routines and above the keys. A routine that
+    -- is taller than the room shows only its first lines, so that the lines fit in the tab.
+    local left = room
     for i = top, k do
-      local b = blocks[i]
-      if i == top and top > 1 then
+      local b, from = blocks[i], 1
+      if i == top and top > 1 and left > 0 then
         table.insert(out, "  " .. paint("2", "▲ " .. (top - 1) .. " more"))
         view.up = #out
-        put(b, 2)
-      else
-        put(b)
+        from, left = 2, left - 1
       end
+      local to = math.min(#b, from + left - 1)
+      put(b, from, to)
+      left = left - math.max(to - from + 1, 0)
     end
     if k < #blocks then
       table.insert(out, "  " .. paint("2", "▼ " .. (#blocks - k) .. " more"))

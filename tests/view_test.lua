@@ -194,6 +194,15 @@ return function(t, repo)
     t.eq(table.concat(fit, "\n"), table.concat(all, "\n"))
     t.eq(v.top, 1)
     t.eq(v.down, nil)
+    -- In a short tab, a routine that is taller than the room is cut, so that no line is lost at the bottom.
+    local d = { order = "next" }
+    for k, v in pairs(data) do d[k] = v end
+    for rows = 8, 20 do
+      for top = 1, 4 do
+        local n = #screen.lines(d, 80, rows, top)
+        t.ok(n <= rows, n .. " lines in " .. rows .. " rows from routine " .. top)
+      end
+    end
     -- In a narrow tab the keys that scroll go to a line of their own.
     lines = screen.lines(data, 40, 20, 1)
     for i, line in ipairs(lines) do lines[i] = line:gsub("\27%[[%d;?]*%a", "") end
