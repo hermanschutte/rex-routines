@@ -333,7 +333,12 @@ until "$rex" --autostart=false ls >/dev/null 2>&1; do
   [ "$i" -lt 60 ] || { echo "rex-routines: no Rex server after 60 s, so no schedules"; exit 1; }
   sleep 1
 done
-exec "$rex" --autostart=false do "$script" --args "$args"
+# The rex CLI writes "running: 1 timer; Ctrl-C to stop" when the scheduler starts, and "Error: interrupted" when a
+# config load stops it. A filter keeps these two lines out of the log. Other errors still reach it.
+fifo="$state/stderr.$$"
+rm -f "$fifo" && mkfifo -m 600 "$fifo" || exit 1
+{ rm -f "$fifo"; exec grep --line-buffered -v -x -E 'running: [0-9]+ timers?; Ctrl-C to stop|Error: interrupted'; } <"$fifo" &
+exec "$rex" --autostart=false do "$script" --args "$args" 2>"$fifo"
 ]]
 
 -- Each config load in the Rex server stops the scheduler that runs, and starts a new one when run is true.
