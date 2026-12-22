@@ -311,7 +311,8 @@ Rex runs the command in the login environment of your shell, so it finds the sam
 
 ### Models
 
-A routine without a `model` starts with `claude --model default`: the default model of Claude Code for your account.
+With the standard agent command, a routine without a `model` starts with `claude --model default`: the default model
+of Claude Code for your account.
 So the model that you last chose with `/model` in another session does not change your routines. To use another model,
 give the routine a `model`: an alias such as `fable`, `opus` or `sonnet`, or a full name such as `claude-fable-5-2`.
 
@@ -322,8 +323,9 @@ require("rex-routines").setup{ model = "opus" }
 ```
 
 The model reaches the agent through `{model}` in the agent command. When you write your own command, put `{model}` in
-it, such as `claude --model {model} --remote-control {name} -- {prompt}`. A routine with a `model` whose command has
-no `{model}` does not start, and the error says so.
+it, such as `claude --model {model} --remote-control {name} -- {prompt}`. A `claude` command without `--model` starts
+with the model that you last chose with `/model`. A routine with a `model` whose command has no `{model}` does not
+start, and the error says so: put `{model}` in the command, or set the model to **Default** with **Edit Routine…**.
 
 ## Use a routine machine
 

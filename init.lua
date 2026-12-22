@@ -738,8 +738,8 @@ function M.setup(opts)
             { id = "replace", title = "Replace Done Tabs", icon = "terminal",
               subtitle = r.replace and "on: a new start closes the earlier tabs whose agents are done" or "off" },
           }
-          -- An agent command without {model} takes no model.
-          if r.agent == nil and d.model or core.takes_model(r) then
+          -- An agent command without {model} takes no model. A model that it had before can still be removed.
+          if r.model ~= nil or r.agent == nil and d.model or core.takes_model(r) then
             table.insert(fields, 5, { id = "model", title = "Model", subtitle = r.model or "default", icon = "gear" })
           end
           if #places > 1 then

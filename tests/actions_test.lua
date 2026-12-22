@@ -160,6 +160,14 @@ return function(t, repo)
     rex.invoke("edit_routine")
     restore()
     for _, item in ipairs(questions[2].items) do t.ok(item.id ~= "model", "edit offers no model") end
+    -- The agent can lose its {model} after the routine got a model. Edit can then still remove the model.
+    core.change(file, function(routines) core.find(routines, "m2").model = "opus" end)
+    _, restore, questions = answer({ "m2", "model", "none" })
+    _, err = rex.invoke("edit_routine")
+    restore()
+    t.eq(err, nil)
+    t.eq(questions[2].items[5].id, "model")
+    t.eq(core.find(core.read(file), "m2").model, nil)
     rex.invoke("delete_routine", { name = "m2" })
   end)
 
