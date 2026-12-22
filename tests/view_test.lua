@@ -88,6 +88,15 @@ return function(t, repo)
     t.ok(math.abs(runs.triage.at - os.time()) < 5, "the time of the start")
     t.eq(sh({ "sh", "-c", 'ls -ld "$1" | cut -c1-10', "sh", dir }), "drwx------")
     t.eq(sh({ "sh", "-c", 'ls "$1"', "sh", dir }), "runs.json", "no lock or temporary file stays")
+    core.record_failure(o, "deps", "no answer")
+    runs = core.read_runs(dir)
+    t.eq(runs.deps.failed.err, "no answer")
+    t.ok(math.abs(runs.deps.failed.at - os.time()) < 5, "the time of the failure")
+    t.eq(runs.deps.by, "schedule", "the last start stays")
+    core.record_failure(o, "new", "no answer")
+    t.eq(core.read_runs(dir).new.at, nil, "a failure is not a start")
+    core.record_run(o, "deps", "schedule")
+    t.eq(core.read_runs(dir).deps.failed, nil, "a start removes the failure")
     core.forget_run(o, "triage")
     t.eq(core.read_runs(dir).triage, nil, "a deleted routine has no record")
     t.eq(core.read_runs(dir).deps.by, "schedule", "the others stay")
@@ -126,13 +135,23 @@ return function(t, repo)
     t.eq(screen.worse(blocked, err), blocked)
     t.eq(screen.worse(working, err), err)
     t.eq(screen.worse(working, { state = "unknown" }), working)
+    local old, new = { state = "done", since = 1 }, { state = "done", since = 2 }
+    t.eq(screen.worse(old, new), new, "the newer of two")
+    t.eq(screen.worse(new, old), new)
   end)
 
-  -- The screen without its colors.
-  local function render(d, width)
-    local plain = {}
-    for i, line in ipairs(screen.lines(d, width)) do plain[i] = (line:gsub("\27%[[%d;?]*%a", "")) end
-    return plain, table.concat(plain, "\n")
+  local function strip(line) return (line:gsub("\27%[[%d;?]*%a", "")) end
+  -- The screen without its colors, its text, and what is where.
+  local function render(d, width, rows, top, follow)
+    local lines, view = screen.lines(d, width, rows, top, follow)
+    for i, line in ipairs(lines) do lines[i] = strip(line) end
+    return lines, table.concat(lines, "\n"), view
+  end
+  local function with(d, extra)
+    local out = {}
+    for k, v in pairs(d) do out[k] = v end
+    for k, v in pairs(extra) do out[k] = v end
+    return out
   end
   local P = { { session = "app", folder = "~/app" } }
   local data = {
@@ -140,144 +159,173 @@ return function(t, repo)
     routines = {
       { name = "triage", icon = "🧹", color = "cyan", prompt = "x", projects = P, schedule = "0 7 * * *" },
       { name = "deps", icon = "📦", prompt = "x", projects = P, schedule = "0 9 * * 1", paused = true },
-      { name = "release-notes", prompt = "x", projects = P },
-      { name = "review", icon = "🔎", prompt = "x", projects = P, schedule = "*/30 9-17 * * 1-5" },
+      { name = "notes", prompt = "x", projects = P },
+      { name = "review", icon = "🔎", prompt = "\n  /review the\tpulls  \nthen stop", projects = P,
+        schedule = "*/30 9-17 * * 1-5", model = "fable" },
+      { name = "audit", icon = "🔒", prompt = "x", projects = P, schedule = "0 6 * * *" },
+      { name = "report", icon = "📊", prompt = "x", projects = P, schedule = "0 8 * * *" },
+      { name = "check", icon = "🔔", prompt = "x", projects = P, schedule = "2026-12-21 07:07" },
     },
-    runs = { triage = { at = now - 3600, by = "hand" }, review = { at = now - 86400 * 2, by = "schedule" } },
-    status = { triage = { state = "working" }, review = { state = "blocked", kind = "permission" },
-      deps = { state = "done" } },
+    runs = { triage = { at = now - 3600, by = "hand" }, review = { at = now - 86400 * 2, by = "schedule" },
+      audit = { at = now - 86400 * 3, by = "schedule", failed = { at = now - 4 * 3600, err = "rex: no answer" } },
+      report = { at = now - 7200, by = "schedule" } },
+    status = { triage = { state = "working", msg = "Reading the inbox" },
+      review = { state = "blocked", kind = "permission", msg = "Merge #214 with a failing lint check?", since = now - 720 },
+      report = { state = "done", msg = "2 things to do" } },
   }
 
-  t.test("the screen", function()
-    local lines, text = render(data, 80)
-    t.eq(lines[1], "  Routines" .. string.rep(" ", 52) .. "Tue 15 Dec 10:00")
-    t.eq(lines[2], "  4 routines · 2 running · next 🔎 review in 30m")
-    t.ok(text:find("  ▍ 🧹 triage +◐ working \n  ▍    daily 07:00 · next in 21h 0m %(tomorrow 07:00%)\n"
-      .. "  ▍    last today 09:00 by hand\n"), text)
-    t.ok(text:find("▍    Mondays 09:00 · paused · not started yet", 1, true), "a paused routine has no next start")
-    t.ok(text:find("▍    release%-notes\n  ▍    by hand only · not started yet"), "no icon and no schedule")
-    t.ok(text:find("● needs you · permission", 1, true))
-    t.ok(text:find("*/30 9-17 * * 1-5 · next in 30m (today 10:30) · last Sun 13 Dec 10:00", 1, true),
-      "a cron line without words")
-    t.ok(lines[#lines]:find("^   ⇧⌘R  run     ⇧⌘P  Routines… +● scheduler running $"), lines[#lines])
-    for _, line in ipairs(lines) do t.ok(screen.width(line) <= 80, "too wide: " .. line) end
+  t.test("the groups", function()
+    local lines, text, view = render(data, 60)
+    t.eq(lines[1], "  Routines" .. string.rep(" ", 32) .. "Tue 15 Dec 10:00")
+    t.eq(lines[2], "  ● 1 needs you  ✕ 1 failed  ◐ 1 working")
+    t.eq(table.concat(view.names, " "), "review audit triage check report deps notes")
+    local function row(left, right) return left .. string.rep(" ", 58 - screen.width(left) - screen.width(right)) .. right end
+    t.eq(table.concat(lines, "\n", 3, #lines - 4), table.concat({
+      "  ", "  NEEDS YOU 1", row("▍ ● 🔎 review", "waiting 12m"), "▍      Merge #214 with a failing lint check?",
+      "  ", "  FAILED 1", row("▍ ✕ 🔒 audit", "failed 06:00"), "▍      rex: no answer",
+      "  ", "  WORKING 1", row("▍ ◐ 🧹 triage", "started 09:00"), "▍      Reading the inbox",
+      "  ", "  NEXT 1", row("▍   🔔 check", "in 5d 21h"),
+      "  ", "  LAST 24 HOURS 1", row("▍ ✓ 📊 report", "08:00"), "▍      2 things to do",
+      "  ", "  PAUSED OR BY HAND 2", row("▍   📦 deps", "paused"), row("▍      notes", "by hand"),
+    }, "\n"), text)
+    t.eq(view.at[5], "review", "the routine of a screen row")
+    t.eq(view.at[6], "review")
+    t.eq(view.at[4], nil, "a title is no routine")
+    t.ok(text:find("● scheduler running", 1, true))
   end)
 
-  t.test("routines that do not fit scroll one routine at a time", function()
-    -- The screen in `rows` rows from routine `top` on, without its colors.
-    local function frame(rows, top)
-      local lines, view = screen.lines(data, 80, rows, top)
-      for i, line in ipairs(lines) do lines[i] = line:gsub("\27%[[%d;?]*%a", "") end
-      return lines, view, table.concat(lines, "\n")
+  t.test("a quiet view shows the next start", function()
+    local lines, text = render(with(data, { status = {}, runs = {} }), 60)
+    t.eq(lines[2], "  7 routines · next 🔎 review in 30m")
+    t.ok(not text:find("NEEDS YOU", 1, true) and not text:find("FAILED", 1, true), text)
+  end)
+
+  t.test("a failed start shows with a done tab, but a question comes first", function()
+    local runs = { report = { at = now - 86400, failed = { at = now - 60, err = "no answer" } },
+      review = { failed = { at = now - 60, err = "no answer" } } }
+    local _, text, view = render(with(data, { runs = runs }), 60)
+    t.ok(text:find("✕ 📊 report", 1, true) and text:find("failed 09:59\n▍      no answer", 1, true), text)
+    t.eq(view.names[1], "review")
+    t.ok(text:find("● 🔎 review", 1, true), text)
+  end)
+
+  t.test("the selected routine shows its details", function()
+    local lines, text, view = render(with(data, { selected = "review" }), 60)
+    t.ok(text:find("▍      */30 9-17 * * 1-5 · next today 10:30", 1, true), text)
+    t.ok(text:find("last Sun 13 Dec 10:00 · model fable", 1, true), text)
+    t.ok(text:find("▍      › /review the pulls", 1, true), text)
+    t.eq(view.at[9], "review", "the details belong to it")
+    t.ok(text:find(" ⏎  open    R  run    P  pause", 1, true), text)
+    for _, c in ipairs(view.chips) do
+      if c.key == "r" then t.ok(lines[c.row]:find("R  run", 1, true)) end
     end
-    local lines, view, text = frame(15, 1)
-    t.ok(#lines <= 15, #lines .. " lines")
-    t.eq(view.top, 1)
-    t.eq(view.up, nil)
-    t.eq(lines[view.down], "  ▼ 2 more")
-    t.ok(text:find("deps", 1, true) and not text:find("release-notes", 1, true), text)
-    t.ok(lines[#lines]:find("↑↓  scroll", 1, true), "the keys that scroll: " .. lines[#lines])
-    lines, view, text = frame(15, view.page_down)
-    t.eq(view.top, 3, "a page down")
-    t.eq(lines[view.up], "  ▲ 2 more")
-    t.eq(view.down, nil, "the last routine shows")
-    t.ok(text:find("review", 1, true), text)
-    t.eq(view.page_up, 1)
-    t.eq(select(2, frame(15, 99)).top, 3, "the top stops at the last page")
-    t.eq(select(2, frame(15, 0)).top, 1)
-    lines, view = frame(15, 2)
-    t.eq(lines[view.up], "  ▲ 1 more")
-    t.eq(lines[view.down], "  ▼ 1 more")
-    -- With room for all, the lines are the same as without a size.
-    local all = screen.lines(data, 80)
-    local fit, v = screen.lines(data, 80, #all, 3)
-    t.eq(table.concat(fit, "\n"), table.concat(all, "\n"))
-    t.eq(v.top, 1)
-    t.eq(v.down, nil)
-    -- In a short tab, a routine that is taller than the room is cut, so that no line is lost at the bottom.
-    local d = { order = "next" }
-    for k, v in pairs(data) do d[k] = v end
-    for rows = 8, 20 do
-      for top = 1, 4 do
-        local n = #screen.lines(d, 80, rows, top)
-        t.ok(n <= rows, n .. " lines in " .. rows .. " rows from routine " .. top)
+    _, text = render(with(data, { selected = "deps" }), 60)
+    t.ok(text:find("Mondays 09:00 · paused · not started yet", 1, true) and text:find("P  resume", 1, true), text)
+    _, text = render(with(data, { selected = "notes" }), 60)
+    t.ok(text:find("by hand only · not started yet", 1, true) and not text:find("P  pause", 1, true), text)
+    _, text = render(with(data, { selected = "check" }), 60)
+    t.ok(text:find("once · next Mon 21 Dec 07:07 · not started yet", 1, true), text)
+    _, text = render(with(data, { selected = "triage", note = "Run triage now?" }), 60)
+    t.ok(text:find("last today 09:00 by hand", 1, true) and text:find("\n  Run triage now?\n", 1, true), text)
+  end)
+
+  t.test("a click finds the key under it", function()
+    local lines, _, view = render(with(data, { selected = "review" }), 39)
+    for _, c in ipairs(view.chips) do
+      -- The columns of the key, from the text of the row.
+      local w, text = 0, ""
+      for ch in lines[c.row]:gmatch("[%z\1-\127\192-\247][\128-\191]*") do
+        w = w + screen.width(ch)
+        if w >= c.from and w <= c.to then text = text .. ch end
       end
+      local want = { ["\r"] = " ⏎  open", r = " R  run", p = " P  pause", o = " O  in groups" }
+      t.eq(text, want[c.key])
     end
-    -- In a narrow tab the keys that scroll go to a line of their own.
-    lines = screen.lines(data, 40, 20, 1)
-    for i, line in ipairs(lines) do lines[i] = line:gsub("\27%[[%d;?]*%a", "") end
-    t.eq(lines[#lines - 1], "   ⇧⌘R  run     ⇧⌘P  Routines…")
-    t.ok(lines[#lines]:find("^   ↑↓  scroll +● scheduler running $"), lines[#lines])
+    t.eq(#view.chips, 4)
   end)
 
-  t.test("the first line of the prompt", function()
-    local d = { now = now, tz = "UTC", runs = {}, status = {}, routines = {
-      { name = "inbox", prompt = "\n  /triage the\tinbox  \nthen draft replies", projects = P },
-      { name = "long", prompt = string.rep("word ", 40), projects = P } } }
-    local lines, text = render(d, 60)
-    t.ok(text:find("▍    › /triage the inbox\n", 1, true), text)
-    for _, line in ipairs(lines) do
-      if line:find("› word", 1, true) then t.ok(line:find("…$") and screen.width(line) <= 60, line) end
-    end
-  end)
-
-  t.test("the order by next start keeps the colors", function()
-    local d = {}
-    for k, v in pairs(data) do d[k] = v end
+  t.test("file order", function()
+    local by_group, by_file = screen.lines(data, 80), screen.lines(with(data, { order = "file" }), 80)
     local function line_of(lines, text)
       for _, line in ipairs(lines) do if line:find(text, 1, true) then return line end end
     end
-    local by_file = screen.lines(data, 80)
-    d.order = "next"
-    local by_next = screen.lines(d, 80)
-    local plain = table.concat(by_next, "\n"):gsub("\27%[[%d;?]*%a", "")
-    local review, triage, deps, notes = plain:find("▍ 🔎 review", 1, true), plain:find("▍ 🧹 triage", 1, true),
-      plain:find("▍ 📦 deps", 1, true), plain:find("▍    release-notes", 1, true)
-    t.ok(review < triage and triage < deps and deps < notes, "next start first, then the file order: " .. plain)
-    t.eq(line_of(by_next, "🔎 review"):match("^  (.-)▍"), line_of(by_file, "🔎 review"):match("^  (.-)▍"),
-      "review keeps the color of its place in the file")
-    t.ok(plain:find(" O  by next start", 1, true), plain)
-    d.order = "file"
-    plain = table.concat(screen.lines(d, 80), "\n"):gsub("\27%[[%d;?]*%a", "")
-    t.ok(plain:find("▍ 🧹 triage", 1, true) < plain:find("▍ 🔎 review", 1, true), plain)
-    t.ok(plain:find(" O  in file order", 1, true), plain)
+    t.eq(line_of(by_group, "🔎"):match("^(.-)▍"), line_of(by_file, "🔎"):match("^(.-)▍"), "each keeps its color")
+    local _, text, view = render(with(data, { order = "file" }), 80)
+    t.eq(table.concat(view.names, " "), "triage deps notes review audit report check")
+    t.ok(not text:find("NEEDS YOU", 1, true) and text:find(" O  in file order", 1, true), text)
   end)
 
-  t.test("a one-time start shows once and its time", function()
-    local d = { now = now, tz = "UTC", routines = {
-      { name = "check", icon = "🔔", prompt = "x", projects = P, schedule = "2026-12-21 07:07" } }, runs = {}, status = {} }
-    local lines, text = render(d, 80)
-    t.eq(lines[2], "  1 routine · 0 running · next 🔔 check in 5d 21h")
-    t.ok(text:find("▍    once · next in 5d 21h (Mon 21 Dec 07:07) · not started yet", 1, true), text)
+  t.test("routines that do not fit scroll", function()
+    local lines, text, view = render(data, 60, 16, 1)
+    t.ok(#lines <= 16 and #lines >= 14, #lines .. " lines")
+    t.eq(view.up, nil)
+    t.eq(lines[view.down], "  ▼ 5 more")
+    lines, text, view = render(data, 60, 16, view.page_down)
+    t.eq(view.top, 3)
+    t.eq(lines[view.up], "  ▲ 2 more")
+    t.eq(view.page_up, 1)
+    t.eq(select(3, render(data, 60, 16, 0)).top, 1)
+    lines, text, view = render(data, 60, 16, 99)
+    t.eq(view.down, nil, "the last page")
+    t.ok(text:find("notes", 1, true), text)
+    -- With room for all, the lines are the same as without a size.
+    local all = render(data, 60)
+    local fit, _, v = render(data, 60, #all, 3)
+    t.eq(table.concat(fit, "\n"), table.concat(all, "\n"))
+    t.eq(v.top, 1)
   end)
 
-  t.test("a narrow screen wraps", function()
-    local lines, text = render(data, 40)
-    for _, line in ipairs(lines) do t.ok(screen.width(line) <= 40, "too wide: " .. line) end
-    t.ok(text:find("▍    daily 07:00\n  ▍    next in 21h 0m (tomorrow 07:00)\n", 1, true), text)
-    t.eq(lines[#lines - 1], "   ⇧⌘R  run     ⇧⌘P  Routines…")
-    t.eq(lines[#lines], "   ● scheduler running ")
+  t.test("no size loses a line, and the selected routine shows", function()
+    for _, order in ipairs({ "next", "file" }) do
+      for _, width in ipairs({ 24, 39, 80 }) do
+        for rows = 10, 40 do
+          for _, r in ipairs(data.routines) do
+            local d = with(data, { selected = r.name, order = order })
+            for _, top in ipairs({ 1, 4, 7 }) do
+              local lines, text, view = render(d, width, rows, top, true)
+              local where = order .. " " .. width .. "x" .. rows .. " " .. r.name .. " from " .. top
+              t.ok(#lines <= rows or rows < 14, #lines .. " lines in " .. where)
+              for _, line in ipairs(lines) do t.ok(screen.width(line) <= width, "too wide: " .. where .. line) end
+              if rows >= 20 then
+                local shown = false
+                for _, name in pairs(view.at) do shown = shown or name == r.name end
+                t.ok(shown, "not shown: " .. where .. "\n" .. text)
+              end
+            end
+          end
+        end
+      end
+    end
+  end)
+
+  t.test("a long name keeps its end", function()
+    local d = with(data, { runs = {}, status = {}, routines = {
+      { name = "morning-report-sitespeak", icon = "📰", prompt = "x", projects = P, schedule = "0 6 * * *" } } })
+    local _, text = render(d, 39)
+    t.ok(text:find("▍   📰 morning-report-sitespeak\n▍      in 20h 0m", 1, true), text)
+  end)
+
+  t.test("messages wrap and hold no control characters", function()
+    local d = with(data, { status = { review = { state = "blocked", msg = string.rep("word ", 40) .. "\27[31mred" } } })
+    local lines, text = render(d, 39)
+    local n = 0
+    for _, line in ipairs(lines) do if line:find("word word", 1, true) then n = n + 1 end end
+    t.eq(n, 2, "two lines for a routine that needs you")
+    t.ok(text:find("word…", 1, true), text)
+    t.ok(not table.concat(screen.lines(d, 200), "\n"):find("\27[31mred", 1, true))
+    _, text = render(with(data, { status = { review = { state = "blocked", kind = "auth" } } }), 60)
+    t.ok(text:find("needs you\n▍      It waits: auth", 1, true), text)
   end)
 
   t.test("an empty screen", function()
     local _, text = render({ now = now, tz = "UTC", routines = {}, runs = {}, status = {} }, 80)
-    t.ok(text:find("0 routines · 0 running\n", 1, true), text)
+    t.ok(text:find("\n  0 routines\n", 1, true), text)
     t.ok(text:find("No routines yet. Add one with Add Routine…", 1, true))
     t.ok(text:find("\n   ⇧⌘P  Routines… +○ no scheduler$"), text)
   end)
 
-  t.test("wide text and narrow panes", function()
-    local wide = { now = now, tz = "UTC", routines = {
-      { name = "日次レビュー", icon = "deploy", prompt = "x", projects = P, schedule = "0 7 * * *" } },
-      runs = {}, status = { ["日次レビュー"] = { state = "blocked", kind = "permission" } }, key = "shift+cmd+r" }
-    local lines = render(wide, 80)
-    local row
-    for i, line in ipairs(lines) do if line:find("日次レビュー", 1, true) then row = i end end
-    t.eq(screen.width(lines[row]), 78, "the badge ends at the right edge")
-    t.ok(lines[row]:find("^  ▍ deploy 日次レビュー"), lines[row])
-    t.ok(lines[row + 1]:find("^  ▍        daily 07:00"), "the details start under the name: " .. lines[row + 1])
-    for _, w in ipairs({ 30, 12 }) do
-      for _, line in ipairs((render(wide, w))) do t.ok(screen.width(line) <= w, w .. " columns, too wide: " .. line) end
-    end
+  t.test("schedules without a scheduler are a failure", function()
+    local _, text = render(with(data, { scheduler = false }), 80)
+    t.ok(text:find("✕ no scheduler", 1, true), text)
   end)
 end

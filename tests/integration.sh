@@ -223,9 +223,9 @@ routines_tabs() { M window ls -s routines --json | tr -d ' \n' | grep -o '"label
 check "a tab t1 whose agent waits for you" M window new -s alpha t1 --json -- sh -c 'printf "\033]7501;state=blocked:kind=permission\033\\\\"; exec sleep 600'
 check "show the routines" M do show_routines
 if wait_for 15 view_has "scheduler running"; then ok "the view opens in the session routines"; else fail "view: $(M capture -s routines -w Routines 2>&1)"; fi
-if view_has "by hand only · last" && view_has "every minute · paused · last"; then
-  ok "it shows the schedules and the last starts, by hand and by the scheduler"; else fail "view: $(M capture -s routines -w Routines 2>&1)"; fi
-if wait_for 10 view_has "needs you · permission"; then ok "it shows the status of the newest t1 tab"; else fail "status: $(M capture -s routines -w Routines 2>&1)"; fi
+if view_has "NEEDS YOU 1" && view_has "LAST 24 HOURS"; then
+  ok "it shows the routines in groups"; else fail "view: $(M capture -s routines -w Routines 2>&1)"; fi
+if wait_for 10 view_has "It waits: permission" && view_has "waiting "; then ok "it shows the status of the newest t1 tab"; else fail "status: $(M capture -s routines -w Routines 2>&1)"; fi
 check "show the routines again" M do show_routines
 if [ "$(routines_tabs)" = 1 ]; then ok "a second Show Routines adds no tab"; else fail "$(routines_tabs) Routines tabs"; fi
 routines_tab() { M window ls -s routines --json | tr -d ' \n' | grep -oE '"window_id":"[^"]*","label":"Routines"'; }
@@ -237,10 +237,36 @@ if [ "$(routines_tabs)" = 1 ] && [ "$(routines_tab)" != "$before" ] && wait_for 
 if wait_for 5 sh -c "[ \"\$(ls '$ms' | grep -c '^keys\.')\" = 1 ]"; then ok "the old view removed its FIFO"; else fail "FIFOs: $(ls "$ms")"; fi
 view_block=$(M window ls -s routines --json | tr -d ' \n' | grep -oE '"label":"Routines","focused_block_id":"[^"]*"' | sed 's/.*:"//; s/"$//')
 M block call -s routines -b "$view_block" resize '{"columns":80,"rows":10}' >/dev/null
-if wait_for 10 view_has "▼" && view_has "↑↓  scroll"; then ok "in a small tab, the routines scroll"; else fail "small: $(M capture -s routines -w Routines 2>&1)"; fi
-M block call -s routines -b "$view_block" write '{"data":"\u001b[B"}' >/dev/null
-if wait_for 5 view_has "▲ 1 more"; then ok "↓ moves one routine"; else fail "after ↓: $(M capture -s routines -w Routines 2>&1)"; fi
-M block call -s routines -b "$view_block" write '{"data":"o"}' >/dev/null
+if wait_for 10 view_has "▼"; then ok "in a small tab, the routines scroll"; else fail "small: $(M capture -s routines -w Routines 2>&1)"; fi
+M block call -s routines -b "$view_block" resize '{"columns":80,"rows":40}' >/dev/null
+press() { M block call -s routines -b "$view_block" write "{\"data\":\"$1\"}" >/dev/null; }
+starts() { M window ls -s alpha --json | tr -d ' \n' | grep -o '"label":"t1"' | wc -l | tr -d ' '; }
+press '\u001b[B'
+if wait_for 5 view_has "⏎  open" && view_has "by hand only · last"; then
+  ok "↓ selects t1 and shows its details"; else fail "after ↓: $(M capture -s routines -w Routines 2>&1)"; fi
+M window focus -s alpha 1 >/dev/null
+press '\r'
+if wait_for 10 view_has "The tab of t1 is the active tab" && active_label=$(M window ls -s alpha --json | tr -d ' \n') \
+  && printf '%s' "$active_label" | grep -qF "\"window_id\":\"$(printf '%s' "$active_label" | sed 's/.*"active_window_id":"\([^"]*\)".*/\1/')\",\"label\":\"t1\""; then
+  ok "Enter makes the tab of t1 active"; else fail "after Enter: $(M capture -s routines -w Routines 2>&1)"; fi
+had=$(starts)
+press 'r'
+if wait_for 5 view_has "Run t1 now? Press R again." && [ "$(starts)" = "$had" ]; then
+  ok "R asks first"; else fail "after R: $(M capture -s routines -w Routines 2>&1)"; fi
+press 'r'
+if wait_for 15 view_has "Started t1." && [ "$(starts)" = $((had + 1)) ]; then
+  ok "the second R runs t1"; else fail "after R R: $(starts) tabs, had $had; $(M capture -s routines -w Routines 2>&1)"; fi
+press '\u001b[F'
+press 'p'
+if wait_for 10 view_has "Resumed t2."; then
+  ok "P resumes the paused t2"; else fail "after P: $(M capture -s routines -w Routines 2>&1)"; fi
+M do pause_routine --args '{"name":"t2","paused":true}' >/dev/null
+check "add t7, whose folder is not there" M do add_routine --args '{"name":"t7","prompt":"p","projects":[{"session":"alpha","folder":"/no/such/folder"}]}'
+check "run t7" M do run_routine --args '{"name":"t7"}'
+if wait_for 15 view_has "FAILED 1" && view_has "/no/such/folder"; then
+  ok "a tab that could not start its agent shows as failed, with the reason"; else fail "t7: $(M capture -s routines -w Routines 2>&1)"; fi
+M do delete_routine --args '{"name":"t7"}' >/dev/null
+press 'o'
 if wait_for 5 view_has "in file order" && [ "$(cat "$ms/view-order" 2>/dev/null)" = file ]; then
   ok "O changes the order, and the view keeps it"; else fail "order: $(M capture -s routines -w Routines 2>&1)"; fi
 

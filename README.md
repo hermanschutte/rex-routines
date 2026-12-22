@@ -9,10 +9,10 @@ For example, `morning-triage` runs `/morning-triage` in two projects at 07:00 on
 `/seo-check` in three projects when you choose it, and `deploy-check` looks at Monday's release on Wednesday at
 09:00, also when you closed every tab since Monday.
 
-**Show Routines** shows which agents work, which are done and which wait for you, next to when each routine
-starts next:
+**Show Routines** shows which agents wait for you, which failed, which work and what starts next. Go to a routine's
+tab, run it or pause it from there:
 
-![The routines view: five routines with their icons, schedules, next and last starts, and a status badge for each](docs/routines-view.png)
+![The routines view: routines in groups, such as Needs you, Failed, Working and Next, with the selected routine open](docs/routines-view.png)
 
 ## What you need
 
@@ -21,7 +21,7 @@ starts next:
 - A coding agent with a command line. The default is [Claude Code](https://claude.com/claude-code): the `claude`
   command must be on the `PATH` of your shell. For another agent, see [Agents](#agents).
 - `zdump`, for schedules with a time zone. macOS and most Linux systems have it.
-- For the status badges in the routines view: an agent that reports its status to Rex. Claude Code does. With an
+- For the statuses in the routines view: an agent that reports its status to Rex. Claude Code does. With an
   agent that does not, the view shows the schedules and the starts, but no status.
 
 ## Install
@@ -142,46 +142,44 @@ routines on your laptop and others on a machine that stays on, see [Routines on 
 config reload, it opens a new view in place of the old one. The view reads the routines file again every 5 seconds,
 so a change to the file shows without a reload.
 
-At the top, the view shows how many routines you have, how many run now, and which routine starts next. Each
-routine then shows:
+The view puts the routines in groups, with the ones that need you first:
 
-- Its icon, its name and the status of its agent, at the right.
-- Its schedule in words, such as `weekdays 07:00`, and when it starts next. A routine without a schedule shows
-  `by hand only`. A routine with one start shows `once`. A paused routine shows `paused`.
-- Its last start. `by hand` means that someone started it with Run Routine. The view knows only the starts
-  since you installed the plugin.
-- The first line of its prompt, after `›`.
+| Group | Routines |
+| --- | --- |
+| `● NEEDS YOU` | The agent waits for you. The routine that waits longest comes first. |
+| `✕ FAILED` | The routine could not start, for example because its folder or its agent is not there, or the agent stopped with an error. |
+| `◐ WORKING` | The agent works. |
+| `NEXT` | Did not start in the last 24 hours. The next start comes first. |
+| `LAST 24 HOURS` | Started in the last 24 hours. The last start comes first. `✓` means that the agent finished its turn, and `○` that it waits for a prompt. |
+| `PAUSED OR BY HAND` | No next start. |
 
-The routines that start first come first. Routines without a next start, such as paused routines, come after them.
-Press `O` in the view to show the routines in the order of the routines file instead, and again to go back. The
-view remembers your choice. Each routine keeps its color in both orders.
+Under the name you see what the agent last said, such as its question or its result. A failed routine shows the reason.
+A failed start goes away when the routine starts again. A failed tab stays in the list until you close it.
+
+Select a routine to see its schedule, its next and last start, its model and the first line of its prompt. `by hand`
+after the last start means that someone started it with Run Routine or in the view.
+
+| Input | What it does |
+| --- | --- |
+| `↑` and `↓`, also the arrows of the key bar on iPhone and iPad | Select a routine |
+| `Enter`, or a click or tap on a routine | Open the tab of the routine. A routine without an open tab is only selected. |
+| `R` two times | Run the selected routine in all its projects |
+| `P` | Pause the schedule of the selected routine, or resume it |
+| `O` | Show the routines in the order of the routines file, or in groups again. The view remembers your choice. |
+| Mouse wheel or trackpad | Scroll |
+| `Page Up` and `Page Down`, or a click or tap on `▲ more` or `▼ more` | One page |
+| `Home` and `End` | The first or the last routine |
+
+You can also click or tap the keys at the bottom of the view. The color of the bar before a routine stays the same in
+both orders.
 
 The status comes from the tabs of the routine: each tab in the routine's sessions whose label is the routine's
-name. It is one of these:
+name. A routine with more than one tab shows the status that needs you most, and `Enter` opens that tab. When you
+rename a tab, the view does not find it. When you give a routine a new name, the view finds only the tabs that the
+routine opens after that. The view knows only the starts since you installed the plugin.
 
-| Status | Means |
-| --- | --- |
-| `● needs you` | The agent waits for you. The kind follows when the agent gives it: `permission`, `question` or `auth`. |
-| `✕ error` | The agent stopped with an error. |
-| `◐ working` | The agent works. |
-| `✓ done` | The agent finished its turn. |
-| `○ idle` | The agent waits for a prompt, or did not report a status. |
-
-A routine with more than one tab shows the status that needs you most. A routine with no open tab shows no
-status. When you rename a tab, the view does not find it. When you give a routine a new name, the view finds only
-the tabs that the routine opens after that.
-
-At the bottom, the view shows key hints, and whether the scheduler runs on the view's server.
-
-When the routines do not fit in the tab, the view shows `▲ 2 more` above them and `▼ 5 more` below them, and
-`↑↓ scroll` at the bottom. To scroll:
-
-| Input | Moves |
-| --- | --- |
-| Mouse wheel or trackpad | One routine |
-| `↑` and `↓`, also the arrows of the key bar on iPhone and iPad | One routine |
-| `Page Up` and `Page Down`, or a click or tap on `▲ more` or `▼ more` | One page |
-| `Home` and `End` | To the first or the last routine |
+At the bottom, the view shows whether the scheduler runs on the view's server. `✕ no scheduler` in red means that
+routines have a schedule, but nothing starts them.
 
 The view turns on mouse reports in its tab, so a drag there does not select text. To copy text from the view, use
 **Enter Copy Mode**.
@@ -265,8 +263,8 @@ time it starts.
 
 The time must be in the future when you add the routine, resume it, or give it a new name. A routine that was paused
 at its time does not start: give it a new time, or delete it. When the machine sleeps or the server is off at that time,
-the routine starts once when the scheduler is back, as other schedules do. When it cannot start, it stays in the list
-and `scheduler.log` says why.
+the routine starts once when the scheduler is back, as other schedules do. When it cannot start, it stays in the list,
+and the routines view and `scheduler.log` say why.
 
 An agent can add a one-time routine for itself, so that a check it plans for later does not depend on its own
 session:
@@ -443,13 +441,13 @@ The plugin keeps its state in `~/.local/state/rex-routines` (`$XDG_STATE_HOME/re
 `XDG_STATE_HOME`). With `host`, this folder is on the host.
 
 - `scheduler.log`: each routine that the scheduler starts, and each problem.
-- `runs.json`: the last start of each routine, for the routines view. Delete Routine removes the record.
+- `runs.json`: the last start of each routine, and a failed start after it, for the routines view. Delete Routine removes the record.
 
 When something does not work:
 
 - **The actions are not in the command palette.** Make sure that the plugin is in `~/.config/rex/rex-routines`
   and that `~/.config/rex/init.lua` has the `setup{}` line. Then run `rex config reload`.
-- **A routine does not start on time.** Look at the bottom of the routines view. `○ no scheduler` means that no
+- **A routine does not start on time.** Look at the bottom of the routines view. `no scheduler` means that no
   scheduler runs on the view's server: run `rex config reload` there. Then read `scheduler.log`. `rex do list_routines` shows
   the next start of each routine.
 - **A tab opens, but the agent does not start.** Run the agent command yourself in the project's folder. The
