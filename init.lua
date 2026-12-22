@@ -78,6 +78,26 @@ local function choose_color(name)
   return id
 end
 
+-- The models that Add Routine and Edit Routine offer: aliases of Claude Code for the latest model of each kind.
+local MODELS = { "fable", "opus", "sonnet", "haiku" }
+
+-- Asks for the model of a routine: the default, one of MODELS, or a typed one. Returns "" for the default, or nil
+-- after a cancel.
+local function choose_model(name, default, current)
+  local items = { { id = "none", title = "Default",
+    subtitle = default ~= "default" and default or "The agent's default model" } }
+  for _, m in ipairs(MODELS) do
+    table.insert(items, { id = m, title = m:sub(1, 1):upper() .. m:sub(2), subtitle = "The latest " .. m })
+  end
+  table.insert(items, { id = "other", title = "Other Model…", subtitle = "Type the name of a model", icon = "plus" })
+  local id = answered(rex.ui.pick{ title = "Model of " .. name, placeholder = "Filter models", items = items })
+  if id == "none" then return "" end
+  if id ~= "other" then return id end
+  return ask({ title = "Model of " .. name, placeholder = "Such as claude-fable-5-2. Empty: the default",
+    value = current or "" },
+    function(v) return v ~= "" and core.bad_model(v) and ("The model " .. core.bad_model(v)) or nil end)
+end
+
 -- Asks for the projects of a routine: a pick of the known projects, with the current ones chosen, and Other Folder…
 -- for a new one. Returns the projects, or nil after a cancel.
 local function choose_projects(name, known, current)
@@ -146,12 +166,14 @@ local function projects_of(o, routines)
   return list
 end
 
--- Each routine with its next run, and the projects to choose from.
+-- Each routine with its next run, and the projects to choose from. `model` is the model of routines without their own,
+-- when the agent of routines without their own takes one.
 local function list_local(o)
   local routines = read_checked(o)
   local now = os.time()
   for _, r in ipairs(routines) do r.next = core.next_run(o, r, now) end
-  return { routines = routines, projects = projects_of(o, routines) }
+  return { routines = routines, projects = projects_of(o, routines),
+    model = core.takes_model({}, o.agent) and o.model or nil }
 end
 
 local function run_local(o, args)
@@ -232,6 +254,7 @@ local function add_local(o, args)
     prompt = args.prompt,
     projects = projects,
     agent = args.agent,
+    model = args.model ~= "" and args.model or nil,
     icon = args.icon ~= "" and args.icon or nil,
     color = args.color ~= "" and args.color or nil,
     schedule = args.schedule ~= "" and args.schedule or nil,
@@ -240,7 +263,7 @@ local function add_local(o, args)
   }
   -- A routine without a schedule has nothing to pause.
   if r.schedule ~= nil and args.paused then r.paused = true end
-  local err = core.check(r) or core.passed(o, r, os.time())
+  local err = core.check(r) or core.lost_model(r, o.agent) or core.passed(o, r, os.time())
   if err then error("Not added: " .. err, 0) end
   return core.change(o.file, function(routines)
     local old = core.find(routines, r.name)
@@ -262,8 +285,8 @@ local function delete_local(o, args)
   end)
 end
 
--- Changes the fields of a routine that the arguments give. An empty text removes a schedule, a time zone, an icon or
--- a color.
+-- Changes the fields of a routine that the arguments give. An empty text removes a schedule, a time zone, a model,
+-- an icon or a color.
 local function change_fields(r, args)
   if args.new_name ~= nil then r.name = trim(args.new_name) end
   if args.projects ~= nil then r.projects = project_list(args.projects) end
@@ -272,6 +295,7 @@ local function change_fields(r, args)
   -- A routine without a schedule has nothing to pause.
   if r.schedule == nil then r.paused = nil end
   if args.tz ~= nil then r.tz = args.tz ~= "" and args.tz or nil end
+  if args.model ~= nil then r.model = args.model ~= "" and args.model or nil end
   if args.icon ~= nil then r.icon = args.icon ~= "" and args.icon or nil end
   if args.color ~= nil then r.color = args.color ~= "" and args.color or nil end
   if args.replace ~= nil then r.replace = args.replace or nil end
@@ -288,7 +312,7 @@ local function edit_local(o, args)
         error("Not changed: there is a routine " .. other.name .. " already", 0)
       end
     end
-    local err = core.check(r)
+    local err = core.check(r) or core.lost_model(r, o.agent)
       or ((args.schedule ~= nil or args.tz ~= nil or r.name ~= old) and core.passed(o, r, os.time())) or nil
     if err then error("Not changed: " .. err, 0) end
     if r.name ~= old then
@@ -377,7 +401,8 @@ local function scheduler(o, run)
     if f == nil then return end
     f:close()
   end
-  local args = assert(rex.json.encode({ file = o.file, state_dir = o.state_dir, rex = o.rex, tz = o.tz, agent = o.agent }))
+  local args = assert(rex.json.encode({ file = o.file, state_dir = o.state_dir, rex = o.rex, tz = o.tz, agent = o.agent,
+    model = o.model }))
   local h, err = rex.exec.start({ "sh", "-c", STARTER, "sh", o.rex, here .. "scheduler.lua", o.state_dir,
     run and "1" or "0", args }, { detach = true })
   if h == nil then io.stderr:write("rex-routines: the scheduler did not start: ", tostring(err), "\n") end
@@ -385,7 +410,9 @@ end
 
 -- Options, all optional:
 --   file       the routines file (~/.config/rex/routines.json)
---   agent      the agent command when a routine has none ("claude --name {name} -- {prompt}")
+--   agent      the agent command when a routine has none
+--              ("claude --model {model} --name {name} -- {prompt}")
+--   model      the model of routines without their own ("default", which is the default model of Claude Code)
 --   tz         the time zone of schedules without one, such as "Europe/Berlin" (the server's own)
 --   projects   a list of { session = ..., folder = ... } for Add Routine, or a function that returns one
 --   key        a shortcut for Run Routine, such as "shift+cmd+r" (none)
@@ -620,11 +647,11 @@ function M.setup(opts)
     description = "Add a routine: a name, its projects, a first prompt and, if you like, a schedule and an icon.",
     keywords    = "routine agent claude prompt new schedule cron host machine",
     args        = { name = "string?", projects = "array?", prompt = "string?", schedule = "string?", tz = "string?",
-                    agent = "string?", icon = "string?", color = "string?", paused = "boolean?", host = "string?",
-                    replace = "boolean?" },
+                    agent = "string?", model = "string?", icon = "string?", color = "string?",
+                    paused = "boolean?", host = "string?", replace = "boolean?" },
     run         = function(ctx, args)
-      -- Each answer that the arguments leave out is asked. The host, the schedule and the icon are asked only when
-      -- something else was.
+      -- Each answer that the arguments leave out is asked. The host, the schedule, the model and the icon are asked
+      -- only when something else was.
       local asked = args.name == nil or args.projects == nil or args.prompt == nil
       local place = place_of(args.host)
       if args.host == nil and asked and #places > 1 then
@@ -637,9 +664,9 @@ function M.setup(opts)
       if name == nil then return end
       name = trim(name)
 
-      local projects = args.projects
+      local projects, model = args.projects, args.model
+      local d = asked and data(place) or {}
       if projects == nil then
-        local d = data(place)
         local old = core.find(d.routines or {}, name)
         if old then error("Not added: there is a routine " .. old.name .. " already", 0) end
         projects = choose_projects(name, d.projects or {})
@@ -657,6 +684,12 @@ function M.setup(opts)
         if schedule == nil then return end
       end
 
+      -- An agent command without {model} takes no model.
+      if model == nil and asked and args.agent == nil and d.model then
+        model = choose_model(name, d.model)
+        if model == nil then return end
+      end
+
       local icon = args.icon
       if icon == nil and asked then
         icon = choose_icon(name)
@@ -664,8 +697,8 @@ function M.setup(opts)
       end
 
       return perform(place, "add_routine", { name = name, projects = projects, prompt = prompt, schedule = schedule,
-        tz = args.tz, agent = args.agent, icon = icon, color = args.color, paused = args.paused, replace = args.replace },
-        add_local)
+        tz = args.tz, agent = args.agent, model = model, icon = icon, color = args.color, paused = args.paused,
+        replace = args.replace }, add_local)
     end,
   }
 
@@ -673,14 +706,15 @@ function M.setup(opts)
     name        = "edit_routine",
     title       = "Edit Routine…",
     category    = "Routines",
-    description = "Change a routine: its name, machine, projects, first prompt, schedule, icon or color.",
+    description = "Change a routine: its name, machine, projects, first prompt, schedule, model, icon or color.",
     keywords    = "routine change rename edit icon emoji color prompt projects schedule host machine move replace",
     args        = { name = "string?", new_name = "string?", projects = "array?", prompt = "string?",
-                    schedule = "string?", tz = "string?", icon = "string?", color = "string?", host = "string?",
-                    new_host = "string?", replace = "boolean?" },
+                    schedule = "string?", tz = "string?", model = "string?", icon = "string?", color = "string?",
+                    host = "string?", new_host = "string?", replace = "boolean?" },
     run         = function(ctx, args)
       local changes = { new_name = args.new_name, projects = args.projects, prompt = args.prompt,
-        schedule = args.schedule, tz = args.tz, icon = args.icon, color = args.color, replace = args.replace }
+        schedule = args.schedule, tz = args.tz, model = args.model, icon = args.icon,
+        color = args.color, replace = args.replace }
       local name, place, to = args.name, named_place(args), args.new_host and place_of(args.new_host)
       local asks = next(changes) == nil and to == nil
       -- What the arguments leave out is asked: the routine, then one field and its new value. A move needs the routine.
@@ -704,6 +738,10 @@ function M.setup(opts)
             { id = "replace", title = "Replace Done Tabs", icon = "terminal",
               subtitle = r.replace and "on: a new start closes the earlier tabs whose agents are done" or "off" },
           }
+          -- An agent command without {model} takes no model.
+          if r.agent == nil and d.model or core.takes_model(r) then
+            table.insert(fields, 5, { id = "model", title = "Model", subtitle = r.model or "default", icon = "gear" })
+          end
           if #places > 1 then
             table.insert(fields, 2, { id = "host", title = "Run On", subtitle = place.title, icon = "server" })
           end
@@ -743,6 +781,8 @@ function M.setup(opts)
           elseif field == "schedule" then
             changes.schedule = ask({ title = "Cron schedule of " .. r.name, value = r.schedule or "",
               placeholder = SCHEDULE_HINT }, bad_schedule)
+          elseif field == "model" then
+            changes.model = choose_model(r.name, d.model or "default", r.model)
           elseif field == "icon" then
             changes.icon = choose_icon(r.name, r.icon)
           elseif field == "replace" then

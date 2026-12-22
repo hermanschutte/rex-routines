@@ -19,6 +19,7 @@ return function(t)
     t.eq(core.check(routine()), nil)
     t.eq(core.check(routine{ schedule = "0 7 * * 1-5", tz = "Africa/Johannesburg", paused = true, agent = "codex" }), nil)
     t.eq(core.check(routine{ replace = true }), nil)
+    t.eq(core.check(routine{ model = "claude-fable-5-2" }), nil)
   end)
 
   t.test("wrong routines fail", function()
@@ -43,6 +44,8 @@ return function(t)
     fails("unknown time zone", routine{ tz = "Mars/Olympus" })
     fails("paused must be true or false", routine{ paused = "yes" })
     fails("replace must be true or false", routine{ replace = "yes" })
+    fails("the model is empty", routine{ model = "" })
+    fails("the model cannot start with a dash", routine{ model = "--x" })
     fails("agent must be a command", routine{ agent = "" })
     t.eq(core.check_all({ routine(), routine{ name = "TRIAGE" } }), "there are two routines named TRIAGE")
   end)
@@ -67,6 +70,20 @@ return function(t)
       'claude --name "$3" -- "$2"')
     -- Not a login shell: Rex gives the tab your login environment already, and `sh -l` can change PATH.
     t.eq(core.command(r, dir, "claude")[2], "-c")
+  end)
+
+  t.test("the command passes the model of the routine, or else the default", function()
+    local agent = "printf '%s|' {model} {name}"
+    t.eq(sh(core.command(routine(), "/", agent)), "default|triage|/triage|")
+    t.eq(sh(core.command(routine(), "/", agent, "opus")), "opus|triage|/triage|")
+    t.eq(sh(core.command(routine{ model = "a b$HOME" }, "/", agent, "opus")), "a b$HOME|triage|/triage|")
+    t.eq(core.command(routine(), "/", core.options().agent)[3]:match("exec (.*)$"),
+      'claude --model "$4" --name "$3" -- "$2"')
+    -- A model that the agent does not take is an error, not a start with some other model.
+    local ok, err = pcall(core.command, routine{ model = "fable" }, "/", "codex {prompt}")
+    t.ok(not ok and err:find("triage has the model fable, but its agent command has no {model}", 1, true), tostring(err))
+    t.eq(core.lost_model(routine{ model = "fable", agent = "x {model}" }, "codex"), nil)
+    t.eq(core.lost_model(routine(), "codex"), nil)
   end)
 
   t.test("the file reads and writes", function()

@@ -1,6 +1,6 @@
 -- The scheduler of rex-routines. setup{} runs it in the background each time the Rex server loads its config:
 --
---   rex do scheduler.lua --args '{"file": ..., "state_dir": ..., "rex": ..., "tz": ..., "agent": ...}'
+--   rex do scheduler.lua --args '{"file": ..., "state_dir": ..., "rex": ..., "tz": ..., "agent": ..., "model": ...}'
 --
 -- Every 30 seconds it reads the routines file and starts each routine whose schedule came due. Slots that passed
 -- while it was not running (the machine slept, the server restarted) start the routine once. A routine with a
