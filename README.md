@@ -153,11 +153,12 @@ The view puts the routines in groups, with the ones that need you first:
 | `LAST 24 HOURS` | Started in the last 24 hours. The last start comes first. `✓` means that the agent finished its turn, and `○` that it waits for a prompt. |
 | `PAUSED OR BY HAND` | No next start. |
 
-Under the name you see what the agent last said, such as its question or its result. A failed routine shows the reason.
+Under the name of each routine you see the first line of its prompt. Under that you see what the agent last said, such
+as its question or its result. A failed routine shows the reason. A tab that is wide enough also shows the schedule.
 A failed start goes away when the routine starts again. A failed tab stays in the list until you close it. When an
 agent crashes after it started, Rex closes its tab, so the view does not show that failure.
 
-Select a routine to see its schedule, its next and last start, its model and the first line of its prompt. `by hand`
+Select a routine to see more of its prompt, its schedule, its next and last start, and its model. `by hand`
 after the last start means that someone started it with Run Routine or in the view.
 
 | Input | What it does |
@@ -171,15 +172,14 @@ after the last start means that someone started it with Run Routine or in the vi
 | `Page Up` and `Page Down`, or a click or tap on `▲ more` or `▼ more` | One page |
 | `Home` and `End` | The first or the last routine |
 
-You can also click or tap the keys at the bottom of the view. The color of the bar before a routine stays the same in
-both orders.
+You can also click or tap the keys at the bottom of the view.
 
 The status comes from the tabs of the routine: each tab in the routine's sessions whose label is the routine's
 name. A routine with more than one tab shows the status that needs you most, and `Enter` opens that tab. When you
 rename a tab, the view does not find it. When you give a routine a new name, the view finds only the tabs that the
 routine opens after that. The view knows only the starts since you installed the plugin.
 
-At the bottom, the view shows whether the scheduler runs on the view's server. `✕ no scheduler` in red means that
+At the bottom, the view shows `● scheduler running` when there is room for it. `✕ no scheduler` in red means that
 routines have a schedule, but nothing starts them.
 
 The view turns on mouse reports in its tab, so a drag there does not select text. To copy text from the view, use
@@ -225,7 +225,7 @@ The scheduler and the view read it again each time, so you do not need a reload.
 | `paused` | `false` | `true` stops the schedule. You can still start the routine yourself. |
 | `icon` | none | An emoji or a short text before the name in the routines view. |
 | `replace` | `false` | `true` closes the routine's earlier tabs when it starts again, if their agents are done. A tab whose agent works, waits for you or failed stays, and so does a tab with a pane that reports no status, such as a shell. With Claude Code, a closed session opens again with `claude --resume`. |
-| `color` | by place | The color of the routine in the routines view: `yellow`, `blue`, `cyan`, `green`, `magenta` or `red`. These are the colors of your terminal theme, so they look right in dark and light themes. |
+| `color` | none | The color of the routine's name in the routines view: `yellow`, `blue`, `cyan`, `green`, `magenta` or `red`. These are the colors of your terminal theme, so they look right in dark and light themes. |
 
 A routine starts the agent in a new tab each time. It does not close earlier tabs or wait for the agent to finish.
 Every user of the machine can see the prompt with `ps` while the agent runs, so keep secrets out of it.

@@ -181,12 +181,14 @@ return function(t, repo)
     t.eq(table.concat(view.names, " "), "review audit triage check report deps notes")
     local function row(left, right) return left .. string.rep(" ", 58 - screen.width(left) - screen.width(right)) .. right end
     t.eq(table.concat(lines, "\n", 3, #lines - 4), table.concat({
-      "  ", "  NEEDS YOU 1", row("▍ ● 🔎 review", "waiting 12m"), "▍      Merge #214 with a failing lint check?",
-      "  ", "  FAILED 1", row("▍ ✕ 🔒 audit", "failed 06:00"), "▍      rex: no answer",
-      "  ", "  WORKING 1", row("▍ ◐ 🧹 triage", "started 09:00"), "▍      Reading the inbox",
-      "  ", "  NEXT 1", row("▍   🔔 check", "in 5d 21h"),
-      "  ", "  LAST 24 HOURS 1", row("▍ ✓ 📊 report", "08:00 · next in 22h 0m"), "▍      2 things to do",
-      "  ", "  PAUSED OR BY HAND 2", row("▍   📦 deps", "paused"), row("▍      notes", "by hand"),
+      "  ", "  NEEDS YOU", row("  🔎 review", "● waiting 12m"), "     › /review the pulls",
+      "     Merge #214 with a failing lint check?",
+      "  ", "  FAILED", row("  🔒 audit", "✕ failed 06:00"), "     › x", "     rex: no answer",
+      "  ", "  WORKING", row("  🧹 triage", "◐ since 09:00"), "     › x", "     Reading the inbox",
+      "  ", "  NEXT", row("  🔔 check", "in 5d"), "     › x",
+      "  ", "  LAST 24 HOURS", row("  📊 report", "✓ 08:00"), "     › x", "     2 things to do",
+      "  ", "  PAUSED OR BY HAND", row("  📦 deps", "paused"), "     › x",
+      "  ", row("     notes", "by hand"), "     › x",
     }, "\n"), text)
     t.eq(view.at[5], "review", "the routine of a screen row")
     t.eq(view.at[6], "review")
@@ -197,7 +199,7 @@ return function(t, repo)
   t.test("a paused routine that started today is paused", function()
     local d = with(data, { routines = { with(data.routines[6], { paused = true }) } })
     local _, text = render(d, 60)
-    t.ok(text:find("LAST 24 HOURS 1\n▍ ✓ 📊 report +paused"), text)
+    t.ok(text:find("LAST 24 HOURS\n  📊 report +✓ paused"), text)
   end)
 
   t.test("a note does not move the keys", function()
@@ -222,16 +224,16 @@ return function(t, repo)
     local runs = { report = { at = now - 86400, failed = { at = now - 60, err = "no answer" } },
       review = { failed = { at = now - 60, err = "no answer" } } }
     local _, text, view = render(with(data, { runs = runs }), 60)
-    t.ok(text:find("✕ 📊 report", 1, true) and text:find("failed 09:59\n▍      no answer", 1, true), text)
+    t.ok(text:find("✕ failed 09:59\n     › x\n     no answer", 1, true), text)
     t.eq(view.names[1], "review")
-    t.ok(text:find("● 🔎 review", 1, true), text)
+    t.ok(text:find("🔎 review +● waiting 12m"), text)
   end)
 
   t.test("the selected routine shows its details", function()
     local lines, text, view = render(with(data, { selected = "review" }), 60)
-    t.ok(text:find("▍      */30 9-17 * * 1-5 · next today 10:30", 1, true), text)
+    t.ok(text:find("▍    */30 9-17 * * 1-5 · next today 10:30", 1, true), text)
     t.ok(text:find("last Sun 13 Dec 10:00 · model fable", 1, true), text)
-    t.ok(text:find("▍      › /review the pulls", 1, true), text)
+    t.ok(text:find("▍    › /review the pulls", 1, true), text)
     t.eq(view.at[9], "review", "the details belong to it")
     t.ok(text:find(" ⏎  open    R  run    P  pause", 1, true), text)
     for _, c in ipairs(view.chips) do
@@ -263,11 +265,8 @@ return function(t, repo)
   end)
 
   t.test("file order", function()
-    local by_group, by_file = screen.lines(data, 80), screen.lines(with(data, { order = "file" }), 80)
-    local function line_of(lines, text)
-      for _, line in ipairs(lines) do if line:find(text, 1, true) then return line end end
-    end
-    t.eq(line_of(by_group, "🔎"):match("^(.-)▍"), line_of(by_file, "🔎"):match("^(.-)▍"), "each keeps its color")
+    local lines = table.concat(screen.lines(with(data, { order = "file" }), 80), "\n")
+    t.ok(lines:find("\27[1;36mtriage", 1, true) and lines:find("\27[1mreview", 1, true), "only a set color shows")
     local _, text, view = render(with(data, { order = "file" }), 80)
     t.eq(table.concat(view.names, " "), "triage deps notes review audit report check")
     t.ok(not text:find("NEEDS YOU", 1, true) and text:find(" O  in file order", 1, true), text)
@@ -275,12 +274,12 @@ return function(t, repo)
 
   t.test("routines that do not fit scroll", function()
     local lines, text, view = render(data, 60, 16, 1)
-    t.ok(#lines <= 16 and #lines >= 14, #lines .. " lines")
+    t.ok(#lines <= 16 and #lines >= 12, #lines .. " lines")
     t.eq(view.up, nil)
-    t.eq(lines[view.down], "  ▼ 5 more")
+    t.eq(lines[view.down], "  ▼ 6 more")
     lines, text, view = render(data, 60, 16, view.page_down)
-    t.eq(view.top, 3)
-    t.eq(lines[view.up], "  ▲ 2 more")
+    t.eq(view.top, 2)
+    t.eq(lines[view.up], "  ▲ 1 more")
     t.eq(view.page_up, 1)
     t.eq(select(3, render(data, 60, 16, 0)).top, 1)
     lines, text, view = render(data, 60, 16, 99)
@@ -316,11 +315,27 @@ return function(t, repo)
     end
   end)
 
+  t.test("a wide tab shows the schedule, and every routine its prompt", function()
+    local lines, text = render(with(data, { status = {}, runs = {} }), 80)
+    t.ok(text:find("🧹 triage +in 21h\n     › x +daily 07:00\n"), text)
+    t.ok(text:find("🔔 check +in 5d\n     › x +Mon 21 Dec 07:07\n"), text)
+    for _, width in ipairs({ 39, 60, 80 }) do
+      local n = 0
+      for _, line in ipairs((render(data, width))) do if line:find("› ", 1, true) then n = n + 1 end end
+      t.eq(n, #data.routines, "width " .. width)
+    end
+  end)
+
+  t.test("only the selected routine has a bar", function()
+    local lines, _, view = render(with(data, { selected = "audit" }), 60)
+    for i, line in ipairs(lines) do t.eq(line:find("▍", 1, true) ~= nil, view.at[i] == "audit", line) end
+  end)
+
   t.test("a long name keeps its end", function()
     local d = with(data, { runs = {}, status = {}, routines = {
-      { name = "morning-report-sitespeak", icon = "📰", prompt = "x", projects = P, schedule = "0 6 * * *" } } })
+      { name = "morning-report-routine-check", icon = "📰", prompt = "x", projects = P, schedule = "0 6 * * *" } } })
     local _, text = render(d, 39)
-    t.ok(text:find("▍   📰 morning-report-sitespeak\n▍      in 20h 0m", 1, true), text)
+    t.ok(text:find("  📰 morning%-report%-routine%-check\n     › x +in 20h\n"), text)
   end)
 
   t.test("messages wrap and hold no control characters", function()
@@ -329,10 +344,10 @@ return function(t, repo)
     local n = 0
     for _, line in ipairs(lines) do if line:find("word word", 1, true) then n = n + 1 end end
     t.eq(n, 2, "two lines for a routine that needs you")
-    t.ok(text:find("word…", 1, true), text)
+    t.ok(text:find("…", 1, true), text)
     t.ok(not table.concat(screen.lines(d, 200), "\n"):find("\27[31mred", 1, true))
     _, text = render(with(data, { status = { review = { state = "blocked", kind = "auth" } } }), 60)
-    t.ok(text:find("needs you\n▍      It waits: auth", 1, true), text)
+    t.ok(text:find("needs you\n     › /review the pulls\n     It waits: auth", 1, true), text)
   end)
 
   t.test("an empty screen", function()
