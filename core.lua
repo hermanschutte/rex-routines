@@ -16,7 +16,8 @@ function M.options(opts)
   local o = {
     file = config .. "/rex/routines.json",
     state_dir = M.state_dir,
-    agent = "claude --name {name} -- {prompt}",
+    agent = "claude --model {model} --name {name} -- {prompt}",
+    model = "default",
   }
   for k, v in pairs(opts or {}) do o[k] = v end
   o.rex = o.rex or M.find_rex()
@@ -182,7 +183,7 @@ function M.rename_run(o, old, new)
 end
 
 local KEYS = { name = true, prompt = true, projects = true, agent = true, schedule = true, tz = true, paused = true,
-  icon = true, color = true, replace = true }
+  icon = true, color = true, replace = true, model = true }
 
 -- The colors of the routines view, in the order that routines without a color get them. They are the theme's own
 -- colors, so the view is readable in light and dark themes.
@@ -193,6 +194,21 @@ function M.bad_name(text)
   if type(text) ~= "string" or text:match("^%s*$") then return "is empty" end
   if text:sub(1, 1) == "-" then return "cannot start with a dash" end
   if text:find("%c") then return "cannot hold control characters" end
+end
+
+-- A model goes to the agent as an argument, so the rules of a name apply. Returns nil, or what is wrong.
+M.bad_model = M.bad_name
+
+-- Whether the agent command of a routine takes a model. `agent` is the command of routines without their own.
+function M.takes_model(r, agent)
+  return (r.agent or agent or ""):find("{model}", 1, true) ~= nil
+end
+
+-- What is wrong when a routine has a model that its agent does not take, or nil.
+function M.lost_model(r, agent)
+  if r.model ~= nil and not M.takes_model(r, agent) then
+    return r.name .. " has the model " .. r.model .. ", but its agent command has no {model}"
+  end
 end
 
 -- An icon for the routines view. Returns nil, or what is wrong.
@@ -232,6 +248,7 @@ function M.check(r)
   if r.agent ~= nil and (type(r.agent) ~= "string" or r.agent:match("^%s*$")) then
     return what .. "the agent must be a command"
   end
+  if r.model ~= nil and M.bad_model(r.model) then return what .. "the model " .. M.bad_model(r.model) end
   if r.schedule ~= nil then
     local s, err = cron.parse(r.schedule)
     if s == nil then return what .. "cron " .. err end
@@ -267,16 +284,19 @@ function M.find(routines, name)
   end
 end
 
--- The command of a routine's tab: go to the folder, then run the agent. In the agent command, {prompt} and {name}
--- are the prompt and the routine's name, each as one argument. Without {prompt}, the prompt goes last.
+-- The command of a routine's tab: go to the folder, then run the agent. In the agent command, {prompt}, {name} and
+-- {model} are the prompt, the routine's name and its model (or else `model`), each as one argument. Without {prompt},
+-- the prompt goes last.
 -- Rex runs a tab's command in the login environment of your shell, so `sh -c` gets the PATH of your own tabs.
-function M.command(r, folder, agent)
-  local cmd = (r.agent or agent):gsub("{name}", '"$3"')
+function M.command(r, folder, agent, model)
+  local lost = M.lost_model(r, agent)
+  if lost then error(lost, 0) end
+  local cmd = (r.agent or agent):gsub("{name}", '"$3"'):gsub("{model}", '"$4"')
   local n
   cmd, n = cmd:gsub("{prompt}", '"$2"')
   if n == 0 then cmd = cmd .. ' "$2"' end
   local script = 'd=$1; case $d in "~"|"~/"*) d=$HOME${d#"~"};; esac; cd -- "$d" && exec ' .. cmd
-  return { "sh", "-c", script, "sh", folder, r.prompt, r.name }
+  return { "sh", "-c", script, "sh", folder, r.prompt, r.name, r.model or model or "default" }
 end
 
 -- The ID of the session with that label (in any case) on this machine's server, or nil.
@@ -351,7 +371,7 @@ function M.run(o, r, only, focus)
       local ok, found = pcall(M.done_tabs, o, p.session, r.name)
       if ok then done = found end
     end
-    session_id = M.open_tab(o, p.session, r.name, M.command(r, p.folder, o.agent), focus)
+    session_id = M.open_tab(o, p.session, r.name, M.command(r, p.folder, o.agent, o.model), focus)
     for _, id in ipairs(done) do pcall(M.cli, o, nil, { "window", "close", "-s", session_id, id }) end
   end
   return session_id

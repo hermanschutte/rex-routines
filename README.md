@@ -100,7 +100,7 @@ When the user wants the routines on another machine, or on two machines, follow
 
 ## Your first routine
 
-1. Open the command palette and choose **Add Routine…**. It asks five questions:
+1. Open the command palette and choose **Add Routine…**. It asks six questions:
 
    - **New routine**: a name, such as `morning-triage`. Each routine has a different name, in any case. The name
      is also the label of the tabs that the routine opens.
@@ -113,6 +113,8 @@ When the user wants the routines on another machine, or on two machines, follow
    - **Cron schedule of morning-triage**: when it starts on its own, such as `0 7 * * 1-5` for 07:00 on weekdays,
      or a date and time such as `2026-12-24 09:00` for one start. Leave it empty to start the routine only when you
      choose it. See [Schedules](#schedules).
+   - **Model of morning-triage**: the model that the agent uses. **Default** is the default model of Claude Code. Pick
+     another one, or choose **Other Model…** to type its name. See [Models](#models).
    - **Icon of morning-triage**: the icon of the routine in the routines view. Pick an emoji from the list, or type
      a word such as `tests` to find one. Choose **Other Icon…** to type your own emoji or short text, or **No Icon**.
 
@@ -126,7 +128,7 @@ To change a routine later:
 
 | Action | What it does |
 | --- | --- |
-| **Edit Routine…** | Changes the name, the projects, the first prompt, the schedule, the icon or the color of a routine, or turns **Replace Done Tabs** on or off. Pick the routine, then what to change. Each item shows its current value. |
+| **Edit Routine…** | Changes the name, the projects, the first prompt, the schedule, the model, the icon or the color of a routine, or turns **Replace Done Tabs** on or off. Pick the routine, then what to change. Each item shows its current value. |
 | **Schedule Routine…** | Gives a routine a schedule, or changes it. An empty schedule removes it. |
 | **Pause or Resume Routine…** | Stops the schedule of a routine, or starts it again. You can still start the routine yourself. |
 | **Delete Routine…** | Removes a routine. The tabs it started keep running. |
@@ -220,6 +222,7 @@ The scheduler and the view read it again each time, so you do not need a reload.
 | `schedule` | none | A [cron line](#schedules), or a date and time for [one start](#one-start). Without one, the routine starts only when you start it. |
 | `tz` | the `tz` option | The time zone of the schedule, such as `America/New_York`. Without it, the server's own. |
 | `agent` | the `agent` option | The command that runs in each tab. See [Agents](#agents). |
+| `model` | the `model` option | The model of the agent, such as `fable` or `claude-fable-5-2`. See [Models](#models). |
 | `paused` | `false` | `true` stops the schedule. You can still start the routine yourself. |
 | `icon` | none | An emoji or a short text before the name in the routines view. |
 | `replace` | `false` | `true` closes the routine's earlier tabs when it starts again, if their agents are done. A tab whose agent works, waits for you or failed stays, and so does a tab with a pane that reports no status, such as a shell. With Claude Code, a closed session opens again with `claude --resume`. |
@@ -290,11 +293,12 @@ within 30 seconds when the config no longer calls `setup{}`.
 
 ## Agents
 
-The agent is a shell command that runs in the project's folder. `{prompt}` is the prompt and `{name}` is the routine's
-name, each as one argument. When the command has no `{prompt}`, the prompt goes last. The default is:
+The agent is a shell command that runs in the project's folder. `{prompt}` is the prompt, `{name}` is the routine's
+name and `{model}` is its [model](#models), each as one argument. When the command has no `{prompt}`, the prompt goes
+last. The default is:
 
 ```
-claude --name {name} -- {prompt}
+claude --model {model} --name {name} -- {prompt}
 ```
 
 Set a different default with the `agent` option, or a command for one routine with its `agent` field:
@@ -304,6 +308,24 @@ require("rex-routines").setup{ agent = "codex {prompt}" }
 ```
 
 Rex runs the command in the login environment of your shell, so it finds the same programs as your own tabs.
+
+### Models
+
+With the standard agent command, a routine without a `model` starts with `claude --model default`: the default model
+of Claude Code for your account.
+So the model that you last chose with `/model` in another session does not change your routines. To use another model,
+give the routine a `model`: an alias such as `fable`, `opus` or `sonnet`, or a full name such as `claude-fable-5-2`.
+
+To change the model of every routine without its own, set the `model` option:
+
+```lua
+require("rex-routines").setup{ model = "opus" }
+```
+
+The model reaches the agent through `{model}` in the agent command. When you write your own command, put `{model}` in
+it, such as `claude --model {model} --remote-control {name} -- {prompt}`. A `claude` command without `--model` starts
+with the model that you last chose with `/model`. A routine with a `model` whose command has no `{model}` does not
+start, and the error says so: put `{model}` in the command, or set the model to **Default** with **Edit Routine…**.
 
 ## Use a routine machine
 
@@ -364,8 +386,8 @@ iPhone and the iPad, you see only the routines of the machine whose session you 
 | Action | Arguments | |
 | --- | --- | --- |
 | `run_routine` | `name`, `project` | Run Routine…: start a routine. `project` is the session of one project, or `*` for all. |
-| `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent`, `icon`, `color`, `paused`, `replace` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
-| `edit_routine` | `name`, `new_name`, `projects`, `prompt`, `schedule`, `tz`, `icon`, `color`, `replace` | Edit Routine…: change the fields that the arguments give. Without one, it asks which field to change. An empty `schedule`, `tz`, `icon` or `color` removes it. |
+| `add_routine` | `name`, `projects`, `prompt`, `schedule`, `tz`, `agent`, `model`, `icon`, `color`, `paused`, `replace` | Add Routine…. A project can also be a folder alone: its session is then the folder's name. |
+| `edit_routine` | `name`, `new_name`, `projects`, `prompt`, `schedule`, `tz`, `model`, `icon`, `color`, `replace` | Edit Routine…: change the fields that the arguments give. Without one, it asks which field to change. An empty `schedule`, `tz`, `model`, `icon` or `color` removes it. |
 | `delete_routine` | `name` | Delete Routine…. The tabs it started keep running. |
 | `schedule_routine` | `name`, `schedule`, `tz` | Schedule Routine…: give a routine a schedule, or change it. An empty `schedule` removes it. |
 | `pause_routine` | `name`, `paused` | Pause or Resume Routine…: without `paused`, it changes the routine to the other state. |
@@ -405,7 +427,8 @@ All are optional.
 | Option | Default | |
 | --- | --- | --- |
 | `file` | `~/.config/rex/routines.json` | The routines file. |
-| `agent` | `claude --name {name} -- {prompt}` | The agent of routines without their own. |
+| `agent` | `claude --model {model} --name {name} -- {prompt}` | The agent of routines without their own. |
+| `model` | `default` | The model of routines without their own. See [Models](#models). |
 | `tz` | the server's time zone | The time zone of schedules without their own. |
 | `projects` | none | A list of `{ session = "...", folder = "..." }` for Add Routine, or a function that returns one. With `host`, set it on the host: Add Routine offers the host's projects. |
 | `key` | none | A key for Run Routine, such as `"shift+cmd+r"`. |
