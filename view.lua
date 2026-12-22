@@ -56,8 +56,9 @@ local function stamp(text)
     min = tonumber(mi), sec = tonumber(s) } or nil
 end
 
--- An error record for a terminal whose program failed without a status, or nil: the folder is not there, the agent is
--- not on the PATH, or the agent crashed. The last line of the terminal says why.
+-- An error record for a terminal whose program failed, or nil: the folder is not there, or the agent is not on the PATH.
+-- Rex keeps such a terminal only when its program failed at once, and closes it when the program ran longer. The last
+-- line of the terminal says why.
 local function exit_failure(sid, block)
   local p = ask(sid, block, "process")
   local code = type(p) == "table" and type(p.last_exit) == "table" and p.last_exit.exit_code or 0
@@ -100,7 +101,13 @@ local function statuses(routines)
             for _, b in ipairs(layer.blocks or {}) do
               local st = ask(sid, b.block_id, "program_status")
               local records = st and st.records or {}
-              if #records == 0 then records = { exit_failure(sid, b.block_id) } end
+              -- The status of a program can outlive it, but not while it works or waits for you.
+              local top
+              for _, record in ipairs(records) do top = screen.worse(top, record) end
+              if top == nil or top.state == "idle" or top.state == "done" then
+                local failure = exit_failure(sid, b.block_id)
+                if failure then records = { failure } end
+              end
               for _, record in ipairs(records) do
                 record.since = stamp(record.updated_at)
                 if screen.worse(out[r.name], record) == record then out[r.name], tabs[r.name] = record, tab end
@@ -200,9 +207,21 @@ local function open(name)
   if ok == nil then say("The tab of " .. name .. " is active, but this app did not go to it: " .. tostring(err)) end
 end
 
+-- An R that comes less than half a second after another one, or after a start, does nothing. So a key that you hold
+-- down does not confirm its own question, and the keys that you press during a start do not start it again.
+local quiet, presses = true, 0
+local function hush()
+  quiet, presses = false, presses + 1
+  local n = presses
+  rex.after(0.5, function() if n == presses then quiet = true end end)
+end
+
 -- Runs a routine in all its projects, after a second R: a key or a click by mistake must not start an agent.
 local asked, asked_ends
 local function run(name)
+  local was_quiet = quiet
+  hush()
+  if not was_quiet then return end
   if asked ~= name or os.time() >= asked_ends then
     asked, asked_ends = name, os.time() + 10
     return say("Run " .. name .. " now? Press R again.")
@@ -212,6 +231,7 @@ local function run(name)
   frame()
   local _, err = rex.invoke("run_routine", { name = name, project = "*", host = "local" })
   say(err and ("Not started: " .. tostring(err)) or ("Started " .. name .. "."))
+  hush()
 end
 
 local function pause(name)

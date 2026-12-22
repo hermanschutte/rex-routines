@@ -185,13 +185,31 @@ return function(t, repo)
       "  ", "  FAILED 1", row("▍ ✕ 🔒 audit", "failed 06:00"), "▍      rex: no answer",
       "  ", "  WORKING 1", row("▍ ◐ 🧹 triage", "started 09:00"), "▍      Reading the inbox",
       "  ", "  NEXT 1", row("▍   🔔 check", "in 5d 21h"),
-      "  ", "  LAST 24 HOURS 1", row("▍ ✓ 📊 report", "08:00"), "▍      2 things to do",
+      "  ", "  LAST 24 HOURS 1", row("▍ ✓ 📊 report", "08:00 · next in 22h 0m"), "▍      2 things to do",
       "  ", "  PAUSED OR BY HAND 2", row("▍   📦 deps", "paused"), row("▍      notes", "by hand"),
     }, "\n"), text)
     t.eq(view.at[5], "review", "the routine of a screen row")
     t.eq(view.at[6], "review")
     t.eq(view.at[4], nil, "a title is no routine")
     t.ok(text:find("● scheduler running", 1, true))
+  end)
+
+  t.test("a paused routine that started today is paused", function()
+    local d = with(data, { routines = { with(data.routines[6], { paused = true }) } })
+    local _, text = render(d, 60)
+    t.ok(text:find("LAST 24 HOURS 1\n▍ ✓ 📊 report +paused"), text)
+  end)
+
+  t.test("a note does not move the keys", function()
+    for _, size in ipairs({ { 39, 28 }, { 39, 60 }, { 80, 60 } }) do
+      local d = with(data, { selected = "review" })
+      local _, _, before = render(d, size[1], size[2])
+      for _, note in ipairs({ "Short.", "Run a-routine-with-a-long-name now? Press R again.", string.rep("long ", 60) }) do
+        local _, text, after = render(with(d, { note = note }), size[1], size[2])
+        t.ok(text:find(note:sub(1, 5), 1, true), text)
+        for i, c in ipairs(before.chips) do t.eq(after.chips[i].row, c.row, note) end
+      end
+    end
   end)
 
   t.test("a quiet view shows the next start", function()

@@ -158,7 +158,7 @@ end
 --   key        the key of Run Routine, or nil
 --   order      "file": the routines as in the file; else in groups, with the ones that need you first
 --   selected   the name of the selected routine, or nil. It shows its details
---   note       a line above the keys, or nil
+--   note       a text above the keys, or nil
 -- When the routines do not fit, the lines show the routines from number `top` on, and as many after it as fit. With
 -- follow, the top moves so that the selected routine shows.
 -- The second result says what is where: the routine at the top (top), the screen rows of "▲ more" and "▼ more" (up and
@@ -285,7 +285,10 @@ function M.lines(d, width, rows, top, follow)
     elseif x.state == "working" then
       right = x.at and ("started " .. short(x.at)) or "working"
     elseif x.group == "recent" then
-      right = short(x.at)
+      right = r.paused and "paused" or short(x.at)
+      -- The next start too, when it fits next to the name.
+      local both = x.t and (right .. " · next in " .. core.span(x.t - d.now))
+      if both and M.width(r.name) + 1 + M.width(both) <= room then right = both end
     elseif x.t then
       right = "in " .. core.span(x.t - d.now)
     else
@@ -346,11 +349,11 @@ function M.lines(d, width, rows, top, follow)
   -- The lines under the routines, which start with an empty line. A key that does not fit starts a new line.
   lines = {}
   local chips = {}
-  add("")
-  add(paint("2", string.rep("─", math.max(inner, 0))))
-  if d.note then
-    for _, line in ipairs(wrap(d.note:gsub("%c", " "), inner, 3)) do add(paint("1", line)) end
-  end
+  -- The note takes the place of the empty line, and of the rule when it is long. So the keys stay on their rows, and a
+  -- second click at the same place finds the same key.
+  local note = wrap((d.note or ""):gsub("%c", " "), inner, 2)
+  add(note[1] and paint("1", note[1]) or "")
+  add(note[2] and paint("1", note[2]) or paint("2", string.rep("─", math.max(inner, 0))))
   local left, lw = "", 0
   local function chip(cap, label, key)
     cap = " " .. cap .. " "

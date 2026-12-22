@@ -253,9 +253,17 @@ had=$(starts)
 press 'r'
 if wait_for 5 view_has "Run t1 now? Press R again." && [ "$(starts)" = "$had" ]; then
   ok "R asks first"; else fail "after R: $(M capture -s routines -w Routines 2>&1)"; fi
+sleep 1
 press 'r'
 if wait_for 15 view_has "Started t1." && [ "$(starts)" = $((had + 1)) ]; then
   ok "the second R runs t1"; else fail "after R R: $(starts) tabs, had $had; $(M capture -s routines -w Routines 2>&1)"; fi
+sleep 1
+had=$(starts)
+press 'rrrr'
+sleep 0.2
+press 'r'
+sleep 3
+if [ "$(starts)" = "$had" ]; then ok "a held R does not start it"; else fail "after rrrr: $(starts) tabs, had $had"; fi
 press '\u001b[F'
 press 'p'
 if wait_for 10 view_has "Resumed t2."; then

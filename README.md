@@ -147,14 +147,15 @@ The view puts the routines in groups, with the ones that need you first:
 | Group | Routines |
 | --- | --- |
 | `● NEEDS YOU` | The agent waits for you. The routine that waits longest comes first. |
-| `✕ FAILED` | The routine could not start, for example because its folder or its agent is not there, or the agent stopped with an error. |
+| `✕ FAILED` | The routine could not start, for example because its folder or its agent is not there, or its agent reports an error. |
 | `◐ WORKING` | The agent works. |
 | `NEXT` | Did not start in the last 24 hours. The next start comes first. |
 | `LAST 24 HOURS` | Started in the last 24 hours. The last start comes first. `✓` means that the agent finished its turn, and `○` that it waits for a prompt. |
 | `PAUSED OR BY HAND` | No next start. |
 
 Under the name you see what the agent last said, such as its question or its result. A failed routine shows the reason.
-A failed start goes away when the routine starts again. A failed tab stays in the list until you close it.
+A failed start goes away when the routine starts again. A failed tab stays in the list until you close it. When an
+agent crashes after it started, Rex closes its tab, so the view does not show that failure.
 
 Select a routine to see its schedule, its next and last start, its model and the first line of its prompt. `by hand`
 after the last start means that someone started it with Run Routine or in the view.
@@ -163,7 +164,7 @@ after the last start means that someone started it with Run Routine or in the vi
 | --- | --- |
 | `↑` and `↓`, also the arrows of the key bar on iPhone and iPad | Select a routine |
 | `Enter`, or a click or tap on a routine | Open the tab of the routine. A routine without an open tab is only selected. |
-| `R` two times | Run the selected routine in all its projects |
+| `R`, then `R` again after half a second | Run the selected routine in all its projects |
 | `P` | Pause the schedule of the selected routine, or resume it |
 | `O` | Show the routines in the order of the routines file, or in groups again. The view remembers your choice. |
 | Mouse wheel or trackpad | Scroll |
