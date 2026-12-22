@@ -135,7 +135,7 @@ function M.change(file, fn)
 end
 
 -- The last start of each routine, from runs.json in the state folder: { [name] = { at = time, by = "hand" or
--- "schedule" } }.
+-- "schedule" } }. A start by the scheduler that failed adds failed = { at = time, err = text }, until the next start.
 function M.read_runs(dir)
   local f = io.open(dir .. "/runs.json", "r")
   if f == nil then return {} end
@@ -160,6 +160,14 @@ end
 function M.record_run(o, name, by)
   sh('mkdir -p "$1" && chmod 700 "$1"', o.state_dir)
   change_runs(o, function(runs) runs[name] = { at = os.time(), by = by } end)
+end
+
+-- Records that the scheduler could not start a routine, and why. The last start stays.
+function M.record_failure(o, name, err)
+  change_runs(o, function(runs)
+    runs[name] = runs[name] or {}
+    runs[name].failed = { at = os.time(), err = err }
+  end)
 end
 
 -- Removes the record of a deleted routine, so that a new routine with its name shows no last start.

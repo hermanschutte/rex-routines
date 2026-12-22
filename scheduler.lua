@@ -96,6 +96,9 @@ local function tick()
       end
     else
       log("could not start " .. s.routine.name .. ": " .. tostring(err))
+      -- For the routines view.
+      local recorded, rerr = pcall(core.record_failure, o, s.routine.name, tostring(err))
+      if not recorded then log("could not record the failed start of " .. s.routine.name .. ": " .. tostring(rerr)) end
     end
   end
 end
