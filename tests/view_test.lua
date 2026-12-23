@@ -338,6 +338,37 @@ return function(t, repo)
     t.ok(text:find("  📰 morning%-report%-routine%-check\n     › x +in 20h\n"), text)
   end)
 
+  t.test("a long name leaves room for the prompt, and never loses its time", function()
+    local function one(prompt, selected)
+      local d = with(data, { status = {}, selected = selected and "morning-report-sitespeak" or nil,
+        runs = { ["morning-report-sitespeak"] = { failed = { at = now - 12 * 3600, err = "no answer" } } }, routines = {
+          { name = "morning-report-sitespeak", icon = "📰", prompt = prompt, projects = P, schedule = "0 6 * * *" } } })
+      return (select(2, render(d, 39)))
+    end
+    for _, selected in ipairs({ false, true }) do
+      local text = one("/morning-report sitespeak and send it", selected)
+      t.ok(text:find("sitespeak\n[ ▍]+✕ failed yesterday 22:00\n[ ▍]+› /morning%-report sitespeak"), text)
+      text = one(" \n", selected)
+      t.ok(text:find("sitespeak\n[ ▍]+✕ failed yesterday 22:00\n[ ▍]+no answer"), text)
+    end
+    -- Only the first line of the prompt is shorter, for the time at its right.
+    local d = with(data, { status = {}, runs = {}, selected = "morning-report-routine-check", routines = {
+      { name = "morning-report-routine-check", icon = "📰", prompt = "Look at the reports of today and mail a list",
+        projects = P, schedule = "0 6 * * *" } } })
+    local _, text = render(d, 39)
+    t.ok(text:find("› Look at the reports of +in 20h\n▍      today and mail a list\n"), text)
+  end)
+
+  t.test("a short tab shows the details of the selected routine", function()
+    local long = string.rep("word ", 40)
+    local d = with(data, { selected = "review", status = { review = { state = "blocked", msg = long } },
+      routines = { with(data.routines[4], { prompt = long }), data.routines[1], data.routines[2] } })
+    for rows = 20, 40 do
+      local _, text = render(d, 39, rows, 1, true)
+      t.ok(text:find("model fable", 1, true), rows .. " rows\n" .. text)
+    end
+  end)
+
   t.test("messages wrap and hold no control characters", function()
     local d = with(data, { status = { review = { state = "blocked", msg = string.rep("word ", 40) .. "\27[31mred" } } })
     local lines, text = render(d, 39)

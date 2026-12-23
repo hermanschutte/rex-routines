@@ -91,9 +91,11 @@ local function clip(line, w)
   return table.concat(out) .. "\27[0m"
 end
 
--- Text in lines of w columns, broken at spaces, and at most n lines: the last one is cut.
-local function wrap(text, w, n)
-  local out, line = {}, ""
+-- Text in lines of w columns, broken at spaces, and at most n lines: the last one is cut. The first line is `less`
+-- columns shorter.
+local function wrap(text, w, n, less)
+  local out, line, full = {}, "", w
+  w = w - (less or 0)
   for word in text:gmatch("%S+") do
     if line == "" then
       line = word
@@ -101,7 +103,7 @@ local function wrap(text, w, n)
       line = line .. " " .. word
     else
       table.insert(out, cut(line, w))
-      line = word
+      line, w = word, full
     end
   end
   if line ~= "" then table.insert(out, cut(line, w)) end
@@ -318,7 +320,14 @@ function M.lines(d, width, rows, top, follow)
 
     -- What it runs: the first line of the prompt that has text, without control characters.
     local prompt = ((r.prompt or ""):match("[^\n]*%S[^\n]*") or ""):gsub("%c", " ")
-    for k, line in ipairs(wrap(prompt, room - 2 - (right and rw + 2 or 0), selected and 4 or 1)) do
+    -- The time gets its own line when the prompt has too little room next to it.
+    if right and (prompt == "" or M.width(prompt) > room - rw - 4 and room - rw - 4 < 12) then
+      put(indent, iw + 1, right, rw)
+      right = nil
+    end
+    -- In a short tab, the selected routine shows less text, so that its details fit.
+    local most = rows and rows < 24 and 2 or 4
+    for k, line in ipairs(wrap(prompt, room - 2, selected and most or 1, right and rw + 2)) do
       local lw = iw + 3 + M.width(line)
       put(indent .. paint("2", (k == 1 and "› " or "  ") .. line), lw, k == 1 and right or nil, rw)
     end
@@ -332,7 +341,7 @@ function M.lines(d, width, rows, top, follow)
       if x.state == "blocked" and (text == nil or text == "") then text = x.st.kind and ("It waits: " .. x.st.kind) end
     end
     local urgent = x.state == "blocked" or x.state == "error"
-    for _, line in ipairs(wrap(tostring(text or ""):gsub("%c", " "), room, selected and 4 or urgent and 2 or 1)) do
+    for _, line in ipairs(wrap(tostring(text or ""):gsub("%c", " "), room, selected and most or urgent and 2 or 1)) do
       put(indent .. line)
     end
 
