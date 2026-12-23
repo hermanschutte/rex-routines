@@ -6,10 +6,8 @@ local core, clock, cron = ...
 local M = {}
 
 -- The theme's own colors, so the view is readable in light and dark themes. The normal colors, not the bright
--- ones: bright yellow is hard to read on white. A badge is reverse video: its color fills it, and the text has the
--- theme's background color.
+-- ones: bright yellow is hard to read on white.
 local FG = { red = "31", green = "32", yellow = "33", blue = "34", magenta = "35", cyan = "36" }
-local DONE, NEEDS_YOU = "32;7", "31;7"
 local CHIP = "97;100"
 
 local function paint(codes, text)
@@ -93,9 +91,11 @@ local function clip(line, w)
   return table.concat(out) .. "\27[0m"
 end
 
--- Text in lines of w columns, broken at spaces, and at most n lines: the last one is cut.
-local function wrap(text, w, n)
-  local out, line = {}, ""
+-- Text in lines of w columns, broken at spaces, and at most n lines: the last one is cut. The first line is `less`
+-- columns shorter.
+local function wrap(text, w, n, less)
+  local out, line, full = {}, "", w
+  w = w - (less or 0)
   for word in text:gmatch("%S+") do
     if line == "" then
       line = word
@@ -103,7 +103,7 @@ local function wrap(text, w, n)
       line = line .. " " .. word
     else
       table.insert(out, cut(line, w))
-      line = word
+      line, w = word, full
     end
   end
   if line ~= "" then table.insert(out, cut(line, w)) end
@@ -122,19 +122,28 @@ function M.worse(a, b)
   return rb > ra and b or a
 end
 
--- The mark of each state, before the icon.
-local MARKS = { blocked = paint("31", "●"), error = paint("31", "✕"), working = paint("33", "◐"),
-  done = paint("32", "✓"), idle = paint("2", "○") }
+-- The mark of each state, before the time.
+local MARKS = { blocked = "●", error = "✕", working = "◐", done = "✓", idle = "○" }
+
+-- The colors of the states. Only what needs you is red.
+local STATE = { blocked = "31", error = "31", working = "33", done = "32", idle = "2" }
 
 -- The groups of the view, in their order.
 local GROUPS = {
-  { id = "blocked", title = "NEEDS YOU", color = "31" },
-  { id = "error", title = "FAILED", color = "31" },
-  { id = "working", title = "WORKING", color = "33" },
-  { id = "next", title = "NEXT", color = "36" },
-  { id = "recent", title = "LAST 24 HOURS", color = "32" },
-  { id = "rest", title = "PAUSED OR BY HAND", color = "2" },
+  { id = "blocked", title = "NEEDS YOU", codes = "1;31" },
+  { id = "error", title = "FAILED", codes = "1;31" },
+  { id = "working", title = "WORKING", codes = "1;2" },
+  { id = "next", title = "NEXT", codes = "1;2" },
+  { id = "recent", title = "LAST 24 HOURS", codes = "1;2" },
+  { id = "rest", title = "PAUSED OR BY HAND", codes = "1;2" },
 }
+
+-- The time until a start, short: the hours from 10 hours on, and the days from a day on.
+local function soon(s)
+  if s >= 86400 then return math.floor(s / 86400) .. "d" end
+  if s >= 36000 then return math.floor(s / 3600) .. "h" end
+  return core.span(s)
+end
 
 -- A key such as "shift+cmd+r" with the Mac symbols, in the Mac order: ⇧⌘R.
 function M.keycap(key)
@@ -157,7 +166,7 @@ end
 --   scheduler  true when a scheduler runs for these routines
 --   key        the key of Run Routine, or nil
 --   order      "file": the routines as in the file; else in groups, with the ones that need you first
---   selected   the name of the selected routine, or nil. It shows its details
+--   selected   the name of the selected routine, or nil. It has a bar, and shows its details
 --   note       a text above the keys, or nil
 -- When the routines do not fit, the lines show the routines from number `top` on, and as many after it as fit. With
 -- follow, the top moves so that the selected routine shows.
@@ -239,69 +248,88 @@ function M.lines(d, width, rows, top, follow)
   end
   local head = lines
 
-  -- The lines of each routine. The first routine of a group has the title of the group above it.
+  -- The lines of each routine, after an empty line. The first routine of a group has the title of the group above it.
   local blocks, names = {}, {}
   for i, x in ipairs(list) do
     lines = {}
     local r, selected = x.r, x.r.name == d.selected
     local block = { lines = lines, name = r.name, from = 1 }
     blocks[i], names[i] = block, r.name
+    add("")
     if grouped and (i == 1 or list[i - 1].group ~= x.group) then
       for _, g in ipairs(GROUPS) do
-        if g.id == x.group then
-          add("")
-          add(paint(g.color == "2" and "1;2" or "1;" .. g.color, g.title) .. " " .. paint("2", tostring(count[g.id])))
-        end
+        if g.id == x.group then add(paint(g.codes, g.title)) end
       end
-    elseif i == 1 then
-      add("")
     end
     block.from = #lines + 1
 
-    -- The bar has the color of the routine's place in the file, so that it stays when the order changes.
-    local bar = paint(FG[r.color or core.COLORS[(x.n - 1) % #core.COLORS + 1]], "▍")
-    local function put(text)
-      local line = clip(bar .. " " .. text, width)
-      if selected then
-        -- White on grey, up to the right edge.
-        line = line:gsub("\27%[2m", "\27[97;100m"):gsub("\27%[0m", "\27[0;97;100m")
-        line = "\27[97;100m" .. line .. string.rep(" ", width - M.width((line:gsub(CODE, "")))) .. "\27[0m"
-      end
-      table.insert(lines, line)
-    end
     local icon = cut(r.icon or "", 8)
     local iw = math.max(2, M.width(icon))
-    local indent, room = string.rep(" ", iw + 3), inner - iw - 3
-
-    -- The time that matters for the group. The day of today is left out.
-    local function short(t) return (core.day_time(t, d.now, x.c):gsub("^today ", "")) end
-    local right, color = "", "2"
-    if x.state == "blocked" then
-      right, color = x.st.since and ("waiting " .. core.span(d.now - x.st.since)) or "needs you", "31"
-    elseif x.failed then
-      right, color = "failed " .. short(x.failed.at), "31"
-    elseif x.state == "error" then
-      right, color = "error", "31"
-    elseif x.state == "working" then
-      right = x.at and ("started " .. short(x.at)) or "working"
-    elseif x.group == "recent" then
-      right = r.paused and "paused" or short(x.at)
-      -- The next start too, when it fits next to the name.
-      local both = x.t and (right .. " · next in " .. core.span(x.t - d.now))
-      if both and M.width(r.name) + 1 + M.width(both) <= room then right = both end
-    elseif x.t then
-      right = "in " .. core.span(x.t - d.now)
-    else
-      right = r.paused and "paused" or r.schedule and "no next start" or "by hand"
+    local room = inner - iw - 1
+    -- A line of the routine: text on the left, and text at the right edge when there is some.
+    local function put(left, lw, right, rw)
+      table.insert(lines, (selected and paint("36", "▍") or " ") .. " " .. left
+        .. (right and string.rep(" ", inner - lw - rw) .. right or ""))
     end
-    local left = (MARKS[x.state] or " ") .. " " .. icon .. string.rep(" ", iw - M.width(icon)) .. " "
-    local free = room - M.width(r.name) - M.width(right)
-    if free >= 1 then
-      put(left .. paint("1", r.name) .. string.rep(" ", free) .. paint(color, right))
+    local indent = string.rep(" ", iw + 1)
+
+    -- The state and the time that matters for the group. The day of today is left out.
+    local function short(t) return (core.day_time(t, d.now, x.c):gsub("^today ", "")) end
+    local right
+    if x.state == "blocked" then
+      right = x.st.since and ("waiting " .. core.span(d.now - x.st.since)) or "needs you"
+    elseif x.failed then
+      right = "failed " .. short(x.failed.at)
+    elseif x.state == "error" then
+      right = "error"
+    elseif x.state == "working" then
+      right = x.at and ("since " .. short(x.at)) or "working"
+    elseif r.paused then
+      right = "paused"
+    elseif x.group == "recent" then
+      right = short(x.at)
+    elseif x.t then
+      right = "in " .. soon(x.t - d.now)
+    else
+      right = r.schedule and "no next start" or "by hand"
+    end
+    if x.state then right = MARKS[x.state] .. " " .. right end
+    right = cut(right, room)
+    local rw = M.width(right)
+    right = paint(STATE[x.state] or "2", right)
+
+    local name = cut(r.name, room)
+    local nw = iw + 1 + M.width(name)
+    local left = icon .. string.rep(" ", iw - M.width(icon)) .. " "
+      .. paint(r.color and "1;" .. FG[r.color] or "1", name)
+    if nw + 1 + rw <= inner then
+      put(left, nw, right, rw)
+      -- The next line has room for the schedule in a wide tab.
+      right = nil
+      if r.schedule and not selected and inner >= 60 then
+        right = x.t and cron.parse(r.schedule).once and core.day_time(x.t, d.now, x.c)
+          or core.words(r.schedule) or r.schedule
+        right = cut(right, 30)
+        rw = M.width(right)
+        right = paint("2", right)
+      end
     else
       -- A long name keeps its line, because its end can be what tells two routines apart.
-      put(left .. paint("1", cut(r.name, room)))
-      put(indent .. paint(color, cut(right, room)))
+      put(left)
+    end
+
+    -- What it runs: the first line of the prompt that has text, without control characters.
+    local prompt = ((r.prompt or ""):match("[^\n]*%S[^\n]*") or ""):gsub("%c", " ")
+    -- The time gets its own line when the prompt has too little room next to it.
+    if right and (prompt == "" or M.width(prompt) > room - rw - 4 and room - rw - 4 < 12) then
+      put(indent, iw + 1, right, rw)
+      right = nil
+    end
+    -- In a short tab, the selected routine shows less text, so that its details fit.
+    local most = rows and rows < 24 and 2 or 4
+    for k, line in ipairs(wrap(prompt, room - 2, selected and most or 1, right and rw + 2)) do
+      local lw = iw + 3 + M.width(line)
+      put(indent .. paint("2", (k == 1 and "› " or "  ") .. line), lw, k == 1 and right or nil, rw)
     end
 
     -- What the agent says, or why the start failed.
@@ -313,8 +341,8 @@ function M.lines(d, width, rows, top, follow)
       if x.state == "blocked" and (text == nil or text == "") then text = x.st.kind and ("It waits: " .. x.st.kind) end
     end
     local urgent = x.state == "blocked" or x.state == "error"
-    for _, line in ipairs(wrap(tostring(text or ""):gsub("%c", " "), room, selected and 4 or urgent and 2 or 1)) do
-      put(indent .. (urgent and line or paint("2", line)))
+    for _, line in ipairs(wrap(tostring(text or ""):gsub("%c", " "), room, selected and most or urgent and 2 or 1)) do
+      put(indent .. line)
     end
 
     if selected then
@@ -340,9 +368,6 @@ function M.lines(d, width, rows, top, follow)
         end
       end
       put(indent .. paint("2", cut(line, room)))
-      -- The first line of the prompt that has text, without control characters.
-      local prompt = ((r.prompt or ""):match("[^\n]*%S[^\n]*") or ""):gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
-      put(indent .. paint("2", cut("› " .. prompt, room)))
     end
   end
 
@@ -378,15 +403,15 @@ function M.lines(d, width, rows, top, follow)
     if #list > 0 then chip("↑↓", "select") end
   end
   if #list > 0 then chip("O", grouped and "in groups" or "in file order", "o") end
-  -- Schedules without a scheduler do not start, so that is a failure too.
-  local sched = d.scheduler and " ● scheduler running " or scheduled and " ✕ no scheduler " or "○ no scheduler"
+  -- Schedules without a scheduler do not start, so that is a failure too. A scheduler that runs shows when it fits.
+  local sched = d.scheduler and "● scheduler running" or scheduled and "✕ no scheduler" or "○ no scheduler"
   local sched_w = M.width(sched)
-  sched = paint(d.scheduler and DONE or scheduled and NEEDS_YOU or "2", sched)
-  if lw + 1 + sched_w > inner then
-    add(left)
-    add(sched)
-  else
+  sched = paint(not d.scheduler and scheduled and "1;31" or "2", sched)
+  if lw + 2 + sched_w <= inner then
     add(left .. string.rep(" ", inner - lw - sched_w) .. sched)
+  else
+    add(left)
+    if not d.scheduler then add(sched) end
   end
   local foot = lines
 
@@ -406,8 +431,8 @@ function M.lines(d, width, rows, top, follow)
     for i = 1, #blocks do show(i, 1, math.huge) end
   else
     local room = rows - #head - #foot
-    -- "▲ more" takes the place of the empty line above a group, or else a line of its own.
-    local function start(i) return i > 1 and blocks[i].from > 1 and 2 or 1 end
+    -- "▲ more" takes the place of the empty line above the first routine.
+    local function start(i) return i > 1 and 2 or 1 end
     -- The last routine that fits in the room from routine i on, next to the lines of "▲ more" and "▼ more", and at
     -- least routine i.
     local function last(i)

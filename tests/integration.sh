@@ -223,7 +223,7 @@ routines_tabs() { M window ls -s routines --json | tr -d ' \n' | grep -o '"label
 check "a tab t1 whose agent waits for you" M window new -s alpha t1 --json -- sh -c 'printf "\033]7501;state=blocked:kind=permission\033\\\\"; exec sleep 600'
 check "show the routines" M do show_routines
 if wait_for 15 view_has "scheduler running"; then ok "the view opens in the session routines"; else fail "view: $(M capture -s routines -w Routines 2>&1)"; fi
-if view_has "NEEDS YOU 1" && view_has "LAST 24 HOURS"; then
+if view_has "NEEDS YOU" && view_has "LAST 24 HOURS"; then
   ok "it shows the routines in groups"; else fail "view: $(M capture -s routines -w Routines 2>&1)"; fi
 if wait_for 10 view_has "It waits: permission" && view_has "waiting "; then ok "it shows the status of the newest t1 tab"; else fail "status: $(M capture -s routines -w Routines 2>&1)"; fi
 check "show the routines again" M do show_routines
@@ -271,7 +271,7 @@ if wait_for 10 view_has "Resumed t2."; then
 M do pause_routine --args '{"name":"t2","paused":true}' >/dev/null
 check "add t7, whose folder is not there" M do add_routine --args '{"name":"t7","prompt":"p","projects":[{"session":"alpha","folder":"/no/such/folder"}]}'
 check "run t7" M do run_routine --args '{"name":"t7"}'
-if wait_for 15 view_has "FAILED 1" && view_has "/no/such/folder"; then
+if wait_for 15 view_has "✕ 1 failed" && view_has "/no/such/folder"; then
   ok "a tab that could not start its agent shows as failed, with the reason"; else fail "t7: $(M capture -s routines -w Routines 2>&1)"; fi
 M do delete_routine --args '{"name":"t7"}' >/dev/null
 press 'o'

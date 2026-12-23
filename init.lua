@@ -71,7 +71,7 @@ end
 
 -- Asks for the color of a routine in the routines view. Returns "" for the color of its place, or nil after a cancel.
 local function choose_color(name)
-  local items = { { id = "none", title = "By Place", subtitle = "The color of its place in the list" } }
+  local items = { { id = "none", title = "None", subtitle = "The name has the color of the text" } }
   for _, c in ipairs(core.COLORS) do table.insert(items, { id = c, title = c:sub(1, 1):upper() .. c:sub(2) }) end
   local id = answered(rex.ui.pick{ title = "Color of " .. name, placeholder = "Filter colors", items = items })
   if id == "none" then return "" end
@@ -734,7 +734,7 @@ function M.setup(opts)
             { id = "schedule", title = "Schedule", icon = "clock",
               subtitle = r.schedule and (core.words(r.schedule) or r.schedule) or "by hand only" },
             { id = "icon", title = "Icon", subtitle = r.icon or "none", icon = "star" },
-            { id = "color", title = "Color", subtitle = r.color or "by place", icon = "gear" },
+            { id = "color", title = "Color", subtitle = r.color or "none", icon = "gear" },
             { id = "replace", title = "Replace Done Tabs", icon = "terminal",
               subtitle = r.replace and "on: a new start closes the earlier tabs whose agents are done" or "off" },
           }
